@@ -12,6 +12,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Added
+
+- Settings › AI Assistant has a new 动作快捷键 (action shortcuts) list: give translate, polish, simplified/traditional conversion and each custom action its own shortcut to run it directly, without opening the menu first.
+
 ### Fixed
 
 - With 输入图层 (draft layer) on, the candidate panel no longer jumps between the caret and the start of the draft in Electron apps such as Claude and Slack, and near the bottom of a screen it no longer flips above and below the caret.
