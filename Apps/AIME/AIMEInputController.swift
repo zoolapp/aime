@@ -527,6 +527,7 @@ final class AIMEInputController: IMKInputController {
         draftTimer?.cancel()
         guard !draft.isEmpty else { return }
         let text = draft.take()
+        draftEndRect = .zero
         (client ?? textClient)?.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
         hasMarkedText = false
         recentText.append(text)

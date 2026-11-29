@@ -8,8 +8,8 @@ options:
   groupSortPosition: top
 settings:
   base:
-    MARKETING_VERSION: "0.1.13"
-    CURRENT_PROJECT_VERSION: "20"
+    MARKETING_VERSION: "0.1.14"
+    CURRENT_PROJECT_VERSION: "21"
     SWIFT_VERSION: "6.0"
     SWIFT_STRICT_CONCURRENCY: complete
     SWIFT_EMIT_LOC_STRINGS: YES

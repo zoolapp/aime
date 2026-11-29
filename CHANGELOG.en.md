@@ -12,13 +12,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.1.14] - 2026-11-29
+
+> Stable release · Developer ID signed · notarization pending
+
 ### Added
 
-- Settings › AI Assistant has a new 动作快捷键 (action shortcuts) list: give translate, polish, simplified/traditional conversion and each custom action its own shortcut to run it directly, without opening the menu first.
+- Settings › AI Assistant has a new 动作快捷键 (action shortcuts) list: give translate, polish, simplified/traditional conversion and each custom action its own shortcut to run it directly, without opening the menu first. None are set by default, a shortcut needs ⌃ or ⌥, and the page notes when one takes over a built-in key, an ⌥ special character or a text-field caret key (thanks @neozheng-dev, #37).
 
 ### Fixed
 
-- With 输入图层 (draft layer) on, the candidate panel no longer jumps between the caret and the start of the draft in Electron apps such as Claude and Slack, and near the bottom of a screen it no longer flips above and below the caret.
+- With 输入图层 (draft layer) on, the candidate panel no longer jumps between the caret and the start of the draft in Electron apps such as Claude and Slack, and near the bottom of a screen it no longer flips above and below the caret (thanks @neozheng-dev, #38).
 
 ## [0.1.13] - 2026-11-27
 
@@ -262,7 +266,9 @@ The first public developer preview.
 - The installer is signed with ZOOL LLC's Developer ID; Apple notarization is still pending, so the first launch needs Control-click › Open in Finder.
 - The `aime` command-line tool supports Apple silicon only.
 
-[Unreleased]: https://github.com/zoolapp/aime/compare/v0.1.12...HEAD
+[Unreleased]: https://github.com/zoolapp/aime/compare/v0.1.14...HEAD
+[0.1.14]: https://github.com/zoolapp/aime/compare/v0.1.13...v0.1.14
+[0.1.13]: https://github.com/zoolapp/aime/compare/v0.1.12...v0.1.13
 [0.1.12]: https://github.com/zoolapp/aime/compare/v0.1.11...v0.1.12
 [0.1.11]: https://github.com/zoolapp/aime/compare/v0.1.10...v0.1.11
 [0.1.10]: https://github.com/zoolapp/aime/compare/v0.1.6...v0.1.10

@@ -65,24 +65,53 @@ private struct ActionHotkeysSection: View {
     @Environment(SettingsModel.self) private var model
     @State private var warning: String?
 
+    @State private var expanded = false
+
     var body: some View {
         Section {
             let features = model.features
-            row("翻译", key: Key.translate, features: features)
-            row("润色", key: Key.polish, features: features)
-            row("简繁转换", key: Key.convertScript, features: features)
-            ForEach(features.aiActions) { action in
-                row(action.name.isEmpty ? "未命名动作" : action.name, key: action.id.uuidString, features: features)
+            // Folded by default: nothing is bound out of the box, and most people never
+            // need this. The label says how many are set.
+            DisclosureGroup(isExpanded: $expanded) {
+                row("翻译", key: Key.translate, features: features)
+                row("润色", key: Key.polish, features: features)
+                row("简繁转换", key: Key.convertScript, features: features)
+                ForEach(features.aiActions) { action in
+                    row(action.name.isEmpty ? "未命名动作" : action.name, key: action.id.uuidString, features: features)
+                }
+                if let warning {
+                    Label(warning, systemImage: "exclamationmark.triangle")
+                        .font(.caption).foregroundStyle(Theme.warning)
+                }
+                Text("按下快捷键直接执行该动作，不用先打开菜单再选；处理对象与 ⌃⌥P 相同。需要包含 ⌃ 或 ⌥，不能用 ⌘；一个快捷键只对应一个动作。设好的快捷键在所有应用里都由输入法接管。")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } label: {
+                LabeledContent("动作快捷键") {
+                    let count = boundCount(features)
+                    Text(count == 0 ? "未设置" : "已设置 \(count) 个").foregroundStyle(.secondary)
+                }
             }
-            if let warning {
-                Label(warning, systemImage: "exclamationmark.triangle")
-                    .font(.caption).foregroundStyle(Theme.warning)
-            }
-        } header: {
-            Text("动作快捷键")
-        } footer: {
-            Text("按下快捷键直接执行该动作，不用先打开菜单再选；处理对象与 ⌃⌥P 相同。需要包含 ⌃、⌥ 或 ⌘（或使用 F1–F12），一个快捷键只对应一个动作。")
         }
+    }
+
+    /// A note for a shortcut that is accepted but costs something.
+    private func cautionText(_ rime: String) -> String? {
+        var switcher: [String] = []
+        if let setting = model.setting("switcher.hotkeys"), case let .list(items)? = model.value(setting) {
+            switcher = items.compactMap { if case let .string(key) = $0 { key } else { nil } }
+        }
+        let shown = HotkeyFormatter.display(rime)
+        switch Key.caution(rime, switcherHotkeys: switcher) {
+        case let .builtIn(use)?: return "已设置。\(shown) 原本用于\(use)，现在会改为执行这个动作。"
+        case .optionCharacter?: return "已设置。\(shown) 原本能打出特殊字符（如 é、–），之后就打不出来了。"
+        case .textEditing?: return "已设置。\(shown) 原本是文本框里移动光标或删除的快捷键，之后会改为执行这个动作。"
+        case nil: return nil
+        }
+    }
+
+    private func boundCount(_ features: AIMEFeatures) -> Int {
+        let keys = [Key.translate, Key.polish, Key.convertScript] + features.aiActions.map(\.id.uuidString)
+        return keys.filter { features.actionHotkeys[$0] != nil }.count
     }
 
     private func row(_ title: String, key: String, features: AIMEFeatures) -> some View {
@@ -92,10 +121,14 @@ private struct ActionHotkeysSection: View {
                     guard AIMEFeatures.ActionHotkey.isUsable(rime) else {
                         warning = AIMEFeatures.ActionHotkey.reserved.contains(rime)
                             ? "\(HotkeyFormatter.display(rime)) 已用于打开菜单，请换一个。"
-                            : "\(HotkeyFormatter.display(rime)) 会被当作打字，请加上 ⌃、⌥ 或 ⌘。"
+                            : rime.contains("Super")
+                            ? "⌘ 组合会被应用自己的菜单快捷键截走，请改用 ⌃ 或 ⌥。"
+                            : rime.split(separator: "+").last.map { $0.count > 1 && $0.hasPrefix("F") } == true
+                            ? "F 键在多数键盘上是亮度、音量键，请加上 ⌃ 或 ⌥。"
+                            : "\(HotkeyFormatter.display(rime)) 会被当作打字，请加上 ⌃ 或 ⌥。"
                         return
                     }
-                    warning = nil
+                    warning = cautionText(rime)
                     model.updateFeatures { $0.setActionHotkey(rime, for: key) }
                 }
                 if features.actionHotkeys[key] != nil {
@@ -404,7 +437,7 @@ struct AIAssistantView: View {
                             Text("⌃⌥P").font(.caption.monospaced()).padding(.horizontal, 5).padding(.vertical, 1)
                                 .background(.quaternary, in: RoundedRectangle(cornerRadius: 4))
                         }
-                        Text("按 ⌃⌥P，或长按呼出键打开快捷菜单后按空格，进入「AI 处理」，再按数字选择动作：1 翻译、2 润色，之后是你的自定义动作；也可以在下方「动作快捷键」给常用动作单独设快捷键。"
+                        Text("按 ⌃⌥P，或长按呼出键打开快捷菜单后按空格，进入「AI 处理」，再按数字选择动作：1 翻译、2 润色，之后是你的自定义动作。"
                              + "正在选字时执行，会先把高亮的候选上屏再处理它；否则处理对象依次是：输入图层里的草稿、你选中的文字、刚在这个输入框里打的字。结果列在候选窗里，回车或数字应用，C 复制，Esc 取消；替换前会核对原文没有变化。")
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }

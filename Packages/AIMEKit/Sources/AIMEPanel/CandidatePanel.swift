@@ -115,7 +115,9 @@ public final class CandidatePanel {
         view.maxRowWidth = floor(screenWidth * 0.9)
         view.state = state
         let size = view.fittingContentSize
-        if state.presentation == .candidates { tallestCandidates = max(tallestCandidates, size.height) }
+        // Only real candidate rows count: a status line or an error message wrapping once
+        // must not widen the "keep above" zone for the rest of the process.
+        if state.presentation == .candidates, !state.candidates.isEmpty { tallestCandidates = max(tallestCandidates, size.height) }
         let margin = Self.margin
 
         // Grow the window in steps; keep it while visible.

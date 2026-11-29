@@ -48,7 +48,11 @@ extension AIMEInputController {
         if flags.contains(.command) { modifiers.insert(.command) }
         guard let name = HotkeyFormatter.rimeName(keyCode: event.keyCode, character: event.charactersIgnoringModifiers,
                                                   modifiers: modifiers) else { return nil }
-        return features.action(forHotkey: name)
+        // With AI actions off, only the local conversion stays bound; translate, polish
+        // and custom actions let the key through instead of swallowing it.
+        guard let action = features.action(forHotkey: name),
+              features.aiPolish || action == AIMEFeatures.ActionHotkey.convertScript else { return nil }
+        return action
     }
 
     /// Runs a bound action straight away, as if it had been chosen in the AI menu.

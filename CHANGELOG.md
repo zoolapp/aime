@@ -11,13 +11,17 @@ AIME 每个版本面向用户的变动都记在这里，官网「更新日志」
 
 ## [Unreleased]
 
+## [0.1.14] - 2026-11-29
+
+> 正式版 · Developer ID 签名 · 公证处理中
+
 ### 新增
 
-- 设置 › AI 助手新增「动作快捷键」：可以给翻译、润色、简繁转换和每个自定义动作单独设一个快捷键，按下直接执行，不用先打开菜单再选。
+- 设置 › AI 助手新增「动作快捷键」：可以给翻译、润色、简繁转换和每个自定义动作单独设一个快捷键，按下直接执行，不用先打开菜单再选。默认不设任何快捷键，快捷键需要带 ⌃ 或 ⌥；设的键和输入法自带按键、⌥ 特殊字符或文本框光标键重复时会提示（感谢 @neozheng-dev，#37）。
 
 ### 修复
 
-- 开启输入图层后，在 Claude、Slack 等 Electron 应用里，候选窗不再在光标处和草稿开头之间来回跳；光标靠近屏幕底部时，候选窗也不再在光标上下方之间来回翻。
+- 开启输入图层后，在 Claude、Slack 等 Electron 应用里，候选窗不再在光标处和草稿开头之间来回跳；光标靠近屏幕底部时，候选窗也不再在光标上下方之间来回翻（感谢 @neozheng-dev，#38）。
 
 ## [0.1.13] - 2026-11-27
 
@@ -261,7 +265,9 @@ AIME 每个版本面向用户的变动都记在这里，官网「更新日志」
 - 安装包已用 ZOOL LLC 的 Developer ID 签名，Apple 公证仍在处理中；首次打开需在 Finder 中右键 › 打开。
 - 命令行工具 `aime` 目前仅支持 Apple 芯片。
 
-[Unreleased]: https://github.com/zoolapp/aime/compare/v0.1.12...HEAD
+[Unreleased]: https://github.com/zoolapp/aime/compare/v0.1.14...HEAD
+[0.1.14]: https://github.com/zoolapp/aime/compare/v0.1.13...v0.1.14
+[0.1.13]: https://github.com/zoolapp/aime/compare/v0.1.12...v0.1.13
 [0.1.12]: https://github.com/zoolapp/aime/compare/v0.1.11...v0.1.12
 [0.1.11]: https://github.com/zoolapp/aime/compare/v0.1.10...v0.1.11
 [0.1.10]: https://github.com/zoolapp/aime/compare/v0.1.6...v0.1.10

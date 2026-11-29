@@ -80,14 +80,53 @@ public struct AIMEFeatures: Sendable, Codable, Equatable {
         /// Taken by the input method itself (⌃⌥P AI menu, ⌃⌥M quick menu).
         public static let reserved: Set<String> = ["Control+Alt+p", "Control+Alt+m"]
 
-        /// A shortcut must not be something people type: it needs ⌃, ⌥ or ⌘, or is a
-        /// function key, and it is not one of the input method's own.
+        /// A shortcut must not be something people type, and must reach the input method:
+        /// it needs ⌃ or ⌥ and no ⌘ (apps take ⌘ combinations as menu shortcuts before
+        /// the input method sees them), and it is not one of the input method's own.
+        /// Function keys alone are not accepted: on most keyboards they are brightness
+        /// and volume keys.
         public static func isUsable(_ rime: String) -> Bool {
             guard !rime.isEmpty, !reserved.contains(rime) else { return false }
             var parts = rime.split(separator: "+").map(String.init)
-            let key = parts.popLast() ?? ""
-            if parts.contains(where: { ["Control", "Alt", "Super"].contains($0) }) { return true }
-            return key.count > 1 && key.hasPrefix("F") && Int(key.dropFirst()) != nil
+            guard parts.popLast()?.isEmpty == false, !parts.contains("Super") else { return false }
+            return parts.contains("Control") || parts.contains("Alt")
+        }
+
+        /// Keys the bundled Rime config already uses (scheme menu, punctuation and
+        /// script toggles), in both spellings a recorder may produce for shifted digits.
+        public static let builtInKeys: [String: String] = [
+            "Control+grave": "切换方案", "Control+Shift+grave": "切换方案",
+            "Control+Shift+3": "切换中英标点", "Control+Shift+numbersign": "切换中英标点",
+            "Control+Shift+4": "切换简繁", "Control+Shift+dollar": "切换简繁",
+        ]
+        /// macOS text-field editing keys (Emacs style) that ⌃ alone plus a letter overrides.
+        static let textEditingKeys: Set<String> = ["a", "b", "d", "e", "f", "h", "k", "n", "p"]
+        static let punctuationKeys: Set<String> = [
+            "minus", "equal", "bracketleft", "bracketright", "semicolon", "apostrophe",
+            "comma", "period", "slash", "backslash", "grave",
+        ]
+
+        /// Why a usable shortcut may still cost something. The binding is allowed;
+        /// the settings page shows this as a note.
+        public enum Caution: Equatable, Sendable {
+            /// Also bound by the input method's own config; the action wins.
+            case builtIn(String)
+            /// ⌥ (with or without ⇧) plus a character key: types é, – and the like.
+            case optionCharacter
+            /// ⌃ plus a letter that moves the caret or deletes in text fields.
+            case textEditing
+        }
+
+        public static func caution(_ rime: String, switcherHotkeys: [String] = []) -> Caution? {
+            if switcherHotkeys.contains(rime) { return .builtIn("切换方案") }
+            if let use = builtInKeys[rime] { return .builtIn(use) }
+            var parts = rime.split(separator: "+").map(String.init)
+            guard let key = parts.popLast() else { return nil }
+            let modifiers = Set(parts)
+            let characterKey = key.count == 1 || punctuationKeys.contains(key)
+            if characterKey, modifiers == ["Alt"] || modifiers == ["Alt", "Shift"] { return .optionCharacter }
+            if modifiers == ["Control"], textEditingKeys.contains(key.lowercased()) { return .textEditing }
+            return nil
         }
     }
 

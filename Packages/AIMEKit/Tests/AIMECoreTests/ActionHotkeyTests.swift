@@ -21,15 +21,35 @@ struct ActionHotkeyTests {
     @Test func onlyNonTypingKeysAreUsable() {
         #expect(Key.isUsable("Control+Alt+t"))
         #expect(Key.isUsable("Alt+1"))
-        #expect(Key.isUsable("Super+Shift+y"))
-        #expect(Key.isUsable("F5"))
-        #expect(Key.isUsable("Shift+F12"))
+        #expect(Key.isUsable("Control+F5"))
+        // ⌘ combinations are app menu shortcuts; bare function keys are media keys.
+        #expect(!Key.isUsable("Super+Shift+y"))
+        #expect(!Key.isUsable("Control+Super+y"))
+        #expect(!Key.isUsable("F5"))
+        #expect(!Key.isUsable("Shift+F12"))
         #expect(!Key.isUsable(""))
         #expect(!Key.isUsable("t"))
         #expect(!Key.isUsable("Shift+t"))
         #expect(!Key.isUsable("space"))
         #expect(!Key.isUsable("Control+Alt+p")) // ⌃⌥P opens the AI menu
         #expect(!Key.isUsable("Control+Alt+m")) // ⌃⌥M opens the quick menu
+    }
+
+    @Test func cautionsAreNotesNotRejections() {
+        #expect(Key.caution("Control+grave") == .builtIn("切换方案"))
+        #expect(Key.caution("Control+Shift+numbersign") == .builtIn("切换中英标点"))
+        #expect(Key.caution("Control+Shift+4") == .builtIn("切换简繁"))
+        #expect(Key.caution("Control+Alt+s", switcherHotkeys: ["Control+Alt+s"]) == .builtIn("切换方案"))
+        #expect(Key.caution("Alt+e") == .optionCharacter)
+        #expect(Key.caution("Alt+Shift+minus") == .optionCharacter)
+        #expect(Key.caution("Control+e") == .textEditing)
+        #expect(Key.caution("Control+k") == .textEditing)
+        #expect(Key.caution("Alt+Return") == nil)
+        #expect(Key.caution("Control+Alt+t") == nil)
+        #expect(Key.caution("Control+t") == nil)
+        #expect(Key.caution("Control+Shift+e") == nil)
+        // Cautioned keys stay usable.
+        #expect(Key.isUsable("Alt+e") && Key.isUsable("Control+e") && Key.isUsable("Control+grave"))
     }
 
     @Test func bindingTakesTheShortcutFromOtherActions() {

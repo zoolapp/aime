@@ -181,6 +181,7 @@ xcodegen generate && open AIME.xcodeproj
 <a href="https://github.com/miantiao-me" title="@miantiao-me"><img src="https://avatars.githubusercontent.com/u/2959393?v=4&s=96" width="48" height="48" alt="@miantiao-me"></a>
 <a href="https://github.com/takeshi264" title="@takeshi264"><img src="https://avatars.githubusercontent.com/u/11970938?v=4&s=96" width="48" height="48" alt="@takeshi264"></a>
 <a href="https://github.com/zo-no" title="@zo-no"><img src="https://avatars.githubusercontent.com/u/97882316?v=4&s=96" width="48" height="48" alt="@zo-no"></a>
+<a href="https://github.com/neozheng-dev" title="@neozheng-dev"><img src="https://avatars.githubusercontent.com/u/28841242?v=4&s=96" width="48" height="48" alt="@neozheng-dev"></a>
 </p>
 
 ## 致谢
