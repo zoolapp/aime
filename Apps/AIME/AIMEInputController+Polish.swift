@@ -281,6 +281,7 @@ extension AIMEInputController {
                 return cancelPolish(message: "文字已变化，未替换")
             }
             polish = nil
+            automaticRightSpace = nil
             InputEngine.shared.panel.hide()
             client.insertText(result, replacementRange: range)
             recentText.reset()

@@ -52,6 +52,17 @@
       "doc": "#menu"
     },
     {
+      "id": "general.auto_spacing",
+      "group": "general",
+      "title": "中英文自动空格",
+      "description": "在汉字与英文字母、数字之间自动插入空格（例如「买了 3 个 Apple 产品」）。仅作用于可读取光标上下文的输入框，密码框自动跳过。",
+      "file": "frontend",
+      "keypath": "auto_spacing",
+      "type": "bool",
+      "default": false,
+      "doc": "#auto_spacing"
+    },
+    {
       "id": "general.schema_list",
       "group": "general",
       "title": "输入方案列表",

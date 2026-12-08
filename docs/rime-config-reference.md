@@ -708,6 +708,15 @@ catalog: ascii_state.scope
 catalog: ascii_state.commit_on_leave, ascii_state.reset_on_return
 
 
+## auto_spacing（AIME 扩展，aime.yaml）
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `auto_spacing` | `false` | 开启后在汉字与英文字母、数字之间自动插入空格（例如「买了 3 个 Apple 产品」），基于光标邻接字符判断，不依赖提交历史。覆盖候选上屏、英文/数字直通与输入图层；仅在可读取光标上下文的输入框生效，密码框（Secure Event Input）自动跳过 |
+
+catalog: general.auto_spacing
+
+
 ## 更新通道（AIME 应用设置）
 
 概览页“接收测试版”默认关闭，使用 `AppUpdateState` 存于 `aime/update.json` 的 `receiveBeta` 字段。
