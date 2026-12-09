@@ -45,6 +45,8 @@ final class InputEngine {
     var resetOnReturn = false
     /// `style/aime/arrow_keys_follow_layout`: horizontal lists move with ← → and page with ↑ ↓.
     var arrowKeysFollowLayout = true
+    /// `auto_spacing`: insert spaces between Han characters and ASCII letters or digits.
+    var autoSpacing = false
     /// Set when the system switched to an input source other than AIME; the next
     /// activation consumes it.
     private var leftForOtherSource = false
@@ -617,6 +619,7 @@ final class InputEngine {
         commitCodeOnLeave = frontend.value(at: "ascii_state/commit_on_leave")?.stringValue != "candidate"
         resetOnReturn = frontend.value(at: "ascii_state/reset_on_return")?.boolValue ?? false
         arrowKeysFollowLayout = frontend.value(at: "style/aime/arrow_keys_follow_layout")?.boolValue ?? true
+        autoSpacing = frontend.value(at: "auto_spacing")?.boolValue ?? false
         refreshTheme(force: true)
     }
 

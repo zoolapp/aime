@@ -12,6 +12,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Added
+
+- Settings › Typing adds an optional 中英文自动空格 (auto-spacing) switch: inserts spaces between Han characters and ASCII letters or digits (for example `买了 3 个 Apple 产品`) across candidate commits, direct English/number typing and the input layer. Off by default, and automatically skipped in secure input fields.
+
 ## [0.1.14] - 2026-11-29
 
 > Stable release · Developer ID signed · notarized by Apple

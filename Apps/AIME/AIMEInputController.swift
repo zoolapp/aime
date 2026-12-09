@@ -40,6 +40,8 @@ final class AIMEInputController: IMKInputController {
     var recentText = RecentText()
     /// Text of the latest commit (see `commitForAction`).
     private var lastCommitted = ""
+    /// UTF-16 offset of an automatic trailing space (see AIMEInputController+AutoSpacing.swift).
+    var automaticRightSpace: Int?
     private var draftTimer: Task<Void, Never>?
     /// Page depth and symbol category last drawn, to pick the menu's transition direction.
     var menuShown: (depth: Int, category: Int) = (0, 0)
@@ -216,6 +218,7 @@ final class AIMEInputController: IMKInputController {
             this.menuHold.cancel()
             this.liveSession?.cancelModifierTap()
             this.recentText.reset()
+            this.automaticRightSpace = nil
             this.draftEndRect = .zero
             this.lastModifiers = []
             this.lastDeviceFlags = 0
@@ -350,6 +353,12 @@ final class AIMEInputController: IMKInputController {
                     break
                 }
             }
+            if event.keyCode == 51, event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
+               !isComposing, draft.isEmpty, let client, deleteBeforeAutomaticSpace(client: client) {
+                recentText.reset()
+                return true
+            }
+            if Self.printableText(event) == nil { automaticRightSpace = nil }
             guard let (keysym, mask) = RimeKey.translate(
                 keyCode: event.keyCode,
                 charactersIgnoringModifiers: event.charactersIgnoringModifiers,
@@ -390,6 +399,13 @@ final class AIMEInputController: IMKInputController {
                 if let typed, draftLayerActive, !draft.isEmpty || DraftBuffer.opensDraft(typed) {
                     appendToDraft(typed, client: client)
                     sync(client: client)
+                    rememberAsciiMode()
+                    return true
+                }
+                if let typed, let client, !isComposing,
+                   let output = insertSpacedDirectTextIfNeeded(typed, client: client, forceInsert: committedFirst) {
+                    hasMarkedText = false
+                    recentText.append(output)
                     rememberAsciiMode()
                     return true
                 }
@@ -514,7 +530,7 @@ final class AIMEInputController: IMKInputController {
     }
 
     private func appendToDraft(_ text: String, client: (any IMKTextInput)?) {
-        if let overflow = draft.append(text) {
+        if let overflow = draft.append(spacedDraftText(text, client: client)) {
             // Too long for one marked run: the older part goes into the app.
             client?.insertText(overflow, replacementRange: NSRange(location: NSNotFound, length: 0))
             hasMarkedText = false
@@ -526,7 +542,8 @@ final class AIMEInputController: IMKInputController {
     func flushDraft(client: (any IMKTextInput)?) {
         draftTimer?.cancel()
         guard !draft.isEmpty else { return }
-        let text = draft.take()
+        let text = spacedText(draft.take(), client: client ?? textClient)
+        automaticRightSpace = nil
         draftEndRect = .zero
         (client ?? textClient)?.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
         hasMarkedText = false
@@ -556,6 +573,7 @@ final class AIMEInputController: IMKInputController {
         if isComposing { liveSession?.clearComposition() }
         isComposing = false
         flushDraft(client: client)
+        automaticRightSpace = nil
         client.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
         hasMarkedText = false
     }
@@ -598,15 +616,18 @@ final class AIMEInputController: IMKInputController {
             lastCommitted = text
             // A commit of only punctuation or digits does not open a draft.
             if commitToDraft {
-                draft.replace(with: draft.text + text)
+                draft.replace(with: draft.text + spacedDraftText(text, client: client))
             } else if draftLayerActive, !draft.isEmpty || DraftBuffer.opensDraft(text) {
                 appendToDraft(text, client: client)
             } else {
                 // The layer was switched off with a draft pending: it goes first.
                 let pending = draft.take()
-                client.insertText(pending + text, replacementRange: NSRange(location: NSNotFound, length: 0))
+                let output = spacedText(pending + text, client: client)
+                lastCommitted = output
+                automaticRightSpace = nil
+                client.insertText(output, replacementRange: NSRange(location: NSNotFound, length: 0))
                 hasMarkedText = false
-                recentText.append(pending + text)
+                recentText.append(output)
             }
         }
 
