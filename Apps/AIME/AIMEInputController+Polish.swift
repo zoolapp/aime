@@ -6,30 +6,15 @@ import InputMethodKit
 
 /// State of one AI action: the text it works on and the model's variants.
 struct PolishSession {
-    enum Target: Equatable {
-        /// The pending draft (输入图层).
-        case draft(String)
-        /// Text already in the app: a selection, or what was just typed (read back first).
-        case range(NSRange, String)
-
-        var text: String {
-            switch self {
-            case let .draft(text), let .range(_, text): text
-            }
-        }
-    }
-
-    let target: Target
+    let target: TextActionTarget
     let title: String
     var variants: [TextPolisher.Variant] = []
     var highlighted = 0
     var task: Task<Void, Never>?
 }
 
-/// AI actions (润色 / 翻译 / the user's own prompts) on explicit request only. They work on,
-/// in this order: the pending draft, the candidate just put in (an action chosen while
-/// composing), the selection, or the text just typed into this field. That text is held in memory for the request and never logged; nothing else —
-/// not the composition, not learned frequencies — is involved.
+/// While composing, an explicit action works only on the verified candidate just inserted.
+/// Otherwise it uses the pending draft, selection or recent text, in that order.
 extension AIMEInputController {
     func isPolishHotkey(_ event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
@@ -91,10 +76,12 @@ extension AIMEInputController {
 
     /// 简繁转换 of the same target an AI action would use, done on the Mac (no request):
     /// the results list appears right away and applies like any other result.
-    func startConversion(client: (any IMKTextInput)?, committed: String?) {
+    func startConversion(client: (any IMKTextInput)?, committed: TextActionTarget.Commit) {
         let engine = InputEngine.shared
+        guard committed != .rejected else { return engine.showStatus("还有未转换的拼音，先选好候选再转换简繁") }
         guard let client = client ?? (self.client() as? (any IMKTextInput)) else { return }
         guard let target = actionTarget(client: client, committed: committed) else {
+            if committed != .none { return engine.showStatus("已上屏，但无法确认要处理的文字，请选中后再执行") }
             return engine.showStatus("没有可处理的文字：先打一段字，或选中一段文字")
         }
         let variants = ScriptConverter.variants(for: target.text)
@@ -106,41 +93,26 @@ extension AIMEInputController {
     }
 
     /// What the action should work on, or nil when there is nothing suitable.
-    private func actionTarget(client: any IMKTextInput, committed: String?) -> PolishSession.Target? {
-        if !draft.isEmpty { return .draft(draft.text) }
-        let selected = client.selectedRange()
-        // The candidate that was put in for this action: only that word or phrase.
-        if let committed, selected.location != NSNotFound, selected.length == 0, selected.location >= committed.utf16.count {
-            let range = NSRange(location: selected.location - committed.utf16.count, length: committed.utf16.count)
-            if client.attributedSubstring(from: range)?.string == committed { return .range(range, committed) }
-        }
-        if selected.location != NSNotFound, selected.length > 0,
-           let text = client.attributedSubstring(from: selected)?.string,
-           !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return .range(selected, text)
-        }
-        // No selection: what was just typed here, if the app still has it right before the caret.
-        if let range = recentText.range(caretAt: selected.location),
-           client.attributedSubstring(from: range)?.string == recentText.text,
-           !recentText.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return .range(range, recentText.text)
-        }
-        return nil
+    private func actionTarget(client: any IMKTextInput, committed: TextActionTarget.Commit) -> TextActionTarget? {
+        TextActionTarget.resolve(commit: committed, draft: draft.text, recent: recentText,
+                                 selected: client.selectedRange()) { client.attributedSubstring(from: $0)?.string }
     }
 
     /// Whether an action would have something to work on right now.
     func hasActionTarget(client: (any IMKTextInput)?) -> Bool {
         if isComposing || !draft.isEmpty { return true }
         guard let client = client ?? (self.client() as? (any IMKTextInput)) else { return false }
-        return actionTarget(client: client, committed: nil) != nil
+        return actionTarget(client: client, committed: .none) != nil
     }
 
-    func startAction(_ action: TextAction, client: (any IMKTextInput)?, committed: String? = nil) {
+    func startAction(_ action: TextAction, client: (any IMKTextInput)?, committed: TextActionTarget.Commit) {
         let engine = InputEngine.shared
+        guard committed != .rejected else { return engine.showStatus("还有未转换的拼音，先选好候选再执行 AI 动作") }
         let features = engine.features
         guard features.aiPolish else { return engine.showStatus("AI 动作未开启：设置 › AI 助手") }
         guard let client = client ?? (self.client() as? (any IMKTextInput)) else { return }
         guard let target = actionTarget(client: client, committed: committed) else {
+            if committed != .none { return engine.showStatus("已上屏，但无法确认要处理的文字，请选中后再执行") }
             return engine.showStatus("没有可处理的文字：先打一段字，或选中一段文字")
         }
         let text = target.text

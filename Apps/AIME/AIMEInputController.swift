@@ -15,18 +15,22 @@ final class AIMEInputController: IMKInputController {
     private var lastModifiers: NSEvent.ModifierFlags = []
     /// Unmasked flags of the last modifier event: device bits tell ⌥ left from right.
     private var lastDeviceFlags: UInt = 0
+    private var lastModifierKeyCode: UInt16?
     private var appOptions = InputEngine.AppOptions()
     private var bundleID: String?
     private var hasMarkedText = false
     /// The session's punctuation when the current key event arrived (nil between events).
     private var punctAtEventStart: Bool?
-    private(set) var isComposing = false
+    /// The current candidates, restored when a temporary status disappears.
+    private var compositionContext = RimeContextSnapshot()
+    var isComposing: Bool { compositionContext.isComposing }
     /// Active ⌃⌥P rewrite of the selected text (see AIMEInputController+Polish.swift).
     var polish: PolishSession?
     /// Open quick menu (see AIMEInputController+Menu.swift).
     var quickMenu: QuickMenu?
     /// Holding one modifier on its own opens the quick menu (keyboard-only entry).
     var menuHold = ModifierHold()
+    private var lastMenuHoldRejection: String?
     /// Caps Lock presses that macOS spends on switching to and from ABC.
     private var capsSwitch = CapsLockSourceSwitch()
     /// 输入图层: committed text waiting at the cursor (underlined) until it is confirmed.
@@ -38,8 +42,6 @@ final class AIMEInputController: IMKInputController {
     /// What was just inserted into this field, so AI actions can work on "what I just
     /// typed" without a selection. Memory only; verified against the app before use.
     var recentText = RecentText()
-    /// Text of the latest commit (see `commitForAction`).
-    private var lastCommitted = ""
     private var draftTimer: Task<Void, Never>?
     /// Page depth and symbol category last drawn, to pick the menu's transition direction.
     var menuShown: (depth: Int, category: Int) = (0, 0)
@@ -77,8 +79,8 @@ final class AIMEInputController: IMKInputController {
     func flushBeforeEngineRestart() {
         if let session = liveSession, isComposing {
             session.commitComposition()
-            sync(client: textClient)
-            isComposing = false
+            sync(client: textClient, source: .leave)
+            compositionContext = RimeContextSnapshot()
         }
         flushDraft(client: textClient)
     }
@@ -175,10 +177,10 @@ final class AIMEInputController: IMKInputController {
         engine.refreshTheme()
         bundleID = client?.bundleIdentifier()
         appOptions = engine.appOptions(for: bundleID)
-        // One snapshot for both views so a flag flip between reads can't desync them.
-        let currentFlags = NSEvent.modifierFlags
-        lastModifiers = currentFlags.intersection(.deviceIndependentFlagsMask)
-        lastDeviceFlags = currentFlags.rawValue
+        resetModifierState()
+        let center = NSWorkspace.shared.notificationCenter
+        center.removeObserver(self, name: NSWorkspace.didWakeNotification, object: nil)
+        center.addObserver(self, selector: #selector(didWake(_:)), name: NSWorkspace.didWakeNotification, object: nil)
         // Nothing here may call back into the client: it is blocked until activateServer
         // returns. A reused session may be stale if another window of the same app
         // switched Chinese/English meanwhile, so re-apply the remembered state.
@@ -194,6 +196,21 @@ final class AIMEInputController: IMKInputController {
                 session.setOption("ascii_mode", false)
             }
         }
+    }
+
+    @objc private func didWake(_ notification: Notification) {
+        guard engine.activeController === self else { return }
+        resetModifierState()
+    }
+
+    private func resetModifierState() {
+        if menuHold.isArmed { engine.panel.hideHoldCue(animated: false) }
+        // One snapshot for both views so a flag flip between reads can't desync them.
+        let currentFlags = NSEvent.modifierFlags
+        lastModifiers = currentFlags.intersection(.deviceIndependentFlagsMask)
+        lastDeviceFlags = currentFlags.rawValue
+        lastModifierKeyCode = nil
+        menuHold.reset(flags: lastDeviceFlags)
     }
 
     /// Another field is taking over before this one was deactivated: drop the menu and any
@@ -213,15 +230,17 @@ final class AIMEInputController: IMKInputController {
             DebugLog.write("deactivate app=\(this.bundleID ?? "?")")
             this.undoCapsLockSourceSwitch()
             this.rememberAsciiMode()
+            NSWorkspace.shared.notificationCenter.removeObserver(this, name: NSWorkspace.didWakeNotification, object: nil)
             this.menuHold.cancel()
             this.liveSession?.cancelModifierTap()
-            this.recentText.reset()
             this.draftEndRect = .zero
             this.lastModifiers = []
             this.lastDeviceFlags = 0
+            this.lastModifierKeyCode = nil
             this.closeMenu()
             this.cancelPolish()
             this.commitPending(client)
+            this.recentText.reset()
             if this.ownsPanel { this.engine.panel.hide() }
             this.engine.usage.flush()
             if this.engine.activeController === this { this.engine.activeController = nil }
@@ -237,12 +256,18 @@ final class AIMEInputController: IMKInputController {
     /// An AI action chosen while composing: the highlighted candidate goes into the field
     /// first (as Space would put it), and the action then works on that text. The raw
     /// composition and the candidate list are never handed to the action.
-    func commitForAction(client: (any IMKTextInput)?) -> String? {
-        guard let session = liveSession, isComposing else { return nil }
-        lastCommitted = ""
-        session.commitComposition()
-        sync(client: client ?? textClient)
-        return lastCommitted.isEmpty ? nil : lastCommitted
+    func commitForAction(client: (any IMKTextInput)?) -> TextActionTarget.Commit {
+        guard isComposing else { return .none }
+        guard let session = liveSession, let client = client ?? textClient else { return .rejected }
+        let before = session.context()
+        guard let preview = before.commitTextPreview,
+              before.confirmedActionCandidate(for: preview) != nil else { return .rejected }
+        let succeeded = session.commitComposition()
+        guard let committed = sync(client: client, source: .action) else { return .rejected }
+        guard succeeded, !isComposing,
+              let candidate = before.confirmedActionCandidate(for: committed) else { return .unverified }
+        recentText.append(candidate)
+        return .candidate(candidate)
     }
 
     private func commitPending(_ client: (any IMKTextInput)?) {
@@ -251,13 +276,13 @@ final class AIMEInputController: IMKInputController {
                 // Switching input source or clicking away: the keys typed stay as typed (#20).
                 let code = session.context().composition.textOnLeave(input: session.input)
                 session.clearComposition()
-                isComposing = false
+                compositionContext = RimeContextSnapshot()
                 let target = client ?? textClient
                 flushDraft(client: target)
+                recentText.reset()
                 if !code.isEmpty {
                     DebugLog.write("commit-code length=\(code.count)")
                     target?.insertText(code, replacementRange: NSRange(location: NSNotFound, length: 0))
-                    recentText.append(code)
                     hasMarkedText = false
                 }
                 if hasMarkedText { clearMarkedText(target) }
@@ -265,7 +290,7 @@ final class AIMEInputController: IMKInputController {
                 return
             }
             session.commitComposition()
-            sync(client: client ?? textClient)
+            sync(client: client ?? textClient, source: .leave)
         }
         // Leaving the field (click elsewhere, app switch): the draft goes into the app.
         if !draft.isEmpty {
@@ -380,11 +405,11 @@ final class AIMEInputController: IMKInputController {
                 // leaves the key alone. The commit goes first, and the key is inserted
                 // here rather than handed back: the app's own insertion races ours and
                 // replaces the preedit, losing the committed text.
+                var committedFirst = false
                 if typed != nil, wasComposing {
-                    lastCommitted = ""
-                    sync(client: client)
+                    let committed = sync(client: client)
+                    committedFirst = committed != nil || !isComposing
                 }
-                let committedFirst = wasComposing && (!lastCommitted.isEmpty || !isComposing)
                 // A draft opens on words only (letters typed in English mode); a space,
                 // digits or punctuation join an open draft and otherwise go to the app.
                 if let typed, draftLayerActive, !draft.isEmpty || DraftBuffer.opensDraft(typed) {
@@ -414,15 +439,21 @@ final class AIMEInputController: IMKInputController {
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             // Modifier transitions only (never character keys): safe to log for diagnosis.
             engine.logger.debug("flagsChanged keyCode=\(event.keyCode, privacy: .public) flags=\(flags.rawValue, privacy: .public) last=\(self.lastModifiers.rawValue, privacy: .public)")
-            defer { lastModifiers = flags; lastDeviceFlags = deviceFlags }
-            DebugLog.write("flagsChanged keyCode=\(event.keyCode) flags=\(flags.rawValue) last=\(lastModifiers.rawValue) ascii=\(session.option("ascii_mode"))")
-            // Mac Catalyst apps (Messages) deliver every modifier event twice. A repeat
-            // has the same flags as the last one and would read as "released", toggling
-            // Chinese/English the moment Shift goes down.
-            guard deviceFlags != lastDeviceFlags else { return false }
+            menuHold.key = engine.features.menuHoldKey
+            let hasSides = deviceFlags & menuHold.key.deviceMask != 0
+            defer {
+                lastModifiers = flags
+                lastDeviceFlags = deviceFlags
+                lastModifierKeyCode = event.keyCode
+            }
+            DebugLog.write("flagsChanged keyCode=\(event.keyCode) flags=\(flags.rawValue) last=\(lastModifiers.rawValue) ascii=\(session.option("ascii_mode")) hasSides=\(hasSides)")
+            // Catalyst repeats events. Without device bits the opposite side joining
+            // has identical flags too, but a different modifier key code.
+            guard deviceFlags != lastDeviceFlags ||
+                    (!hasSides && lastModifierKeyCode != nil && lastModifierKeyCode != event.keyCode)
+            else { return false }
             // Hold-to-open for the quick menu. The release after a fired hold is kept from
             // librime, where a lone modifier tap can switch Chinese/English.
-            menuHold.key = engine.features.menuHoldKey
             if menuHold.consumeRelease(deviceFlags) {
                 // The release we just swallowed was part of the hold; clear librime's
                 // tap latch so a surviving opposite-side key can't end the sequence
@@ -430,15 +461,22 @@ final class AIMEInputController: IMKInputController {
                 session.cancelModifierTap()
                 return true
             }
-            if let token = menuHold.modifiersChanged(deviceFlags) {
+            var rejection: String?
+            if let token = menuHold.modifiersChanged(deviceFlags, keyCode: event.keyCode) {
                 if menuAllowedHere(client: client) {
                     scheduleMenuHold(token: token)
                 } else {
+                    rejection = "noInsertionPoint"
                     menuHold.cancel() // no insertion point: a held ⌥ here is not for AIME
                 }
             } else if !menuHold.isArmed {
+                rejection = menuHold.rejectionReason
                 engine.panel.hideHoldCue(animated: true) // let go early, or another modifier joined
             }
+            if let rejection, rejection != lastMenuHoldRejection {
+                DebugLog.write("menu hold rejected=\(rejection)")
+            }
+            lastMenuHoldRejection = rejection
             // Side-only changes (left ⌥ held, right ⌥ joins) carry no keysym for librime.
             guard flags != lastModifiers else { return false }
             guard let keysym = RimeKey.keysym(forVirtualKey: event.keyCode) else { return false }
@@ -494,13 +532,14 @@ final class AIMEInputController: IMKInputController {
         return state
     }
 
-    /// After a short status (中 / 英…) the panel goes back to what it showed: the draft
-    /// hint while a draft is pending, nothing otherwise.
+    /// A rejected action leaves the composition intact. Restore its candidates too.
     func restorePanelAfterStatus() {
-        guard ownsPanel, !isComposing else { return }
-        if !draft.isEmpty, quickMenu == nil, polish == nil {
+        guard ownsPanel, quickMenu == nil, polish == nil else { return }
+        if isComposing {
+            showCandidates(compositionContext, client: textClient)
+        } else if !draft.isEmpty {
             engine.panel.show(draftHint, at: cursorRect(client: textClient))
-        } else if draft.isEmpty {
+        } else {
             engine.panel.hide()
         }
     }
@@ -513,12 +552,13 @@ final class AIMEInputController: IMKInputController {
         return characters
     }
 
-    private func appendToDraft(_ text: String, client: (any IMKTextInput)?) {
-        if let overflow = draft.append(text) {
+    private func appendToDraft(_ text: String, client: (any IMKTextInput)?, includeInRecent: Bool = true) {
+        let pending = draft
+        if let overflow = draft.append(text, includeInRecent: includeInRecent) {
             // Too long for one marked run: the older part goes into the app.
             client?.insertText(overflow, replacementRange: NSRange(location: NSNotFound, length: 0))
             hasMarkedText = false
-            recentText.append(overflow)
+            recentText.append(pending)
         }
     }
 
@@ -526,11 +566,12 @@ final class AIMEInputController: IMKInputController {
     func flushDraft(client: (any IMKTextInput)?) {
         draftTimer?.cancel()
         guard !draft.isEmpty else { return }
+        let pending = draft
         let text = draft.take()
         draftEndRect = .zero
         (client ?? textClient)?.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
         hasMarkedText = false
-        recentText.append(text)
+        recentText.append(pending)
         if ownsPanel, !isComposing, quickMenu == nil, polish == nil { engine.panel.hide() }
     }
 
@@ -554,7 +595,7 @@ final class AIMEInputController: IMKInputController {
     func insertMenuText(_ text: String, client: (any IMKTextInput)?) {
         guard let client = client ?? textClient else { return }
         if isComposing { liveSession?.clearComposition() }
-        isComposing = false
+        compositionContext = RimeContextSnapshot()
         flushDraft(client: client)
         client.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
         hasMarkedText = false
@@ -585,33 +626,49 @@ final class AIMEInputController: IMKInputController {
         client?.setMarkedText("", selectionRange: NSRange(location: 0, length: 0),
                               replacementRange: NSRange(location: NSNotFound, length: 0))
         hasMarkedText = false
-        isComposing = false
+        compositionContext = RimeContextSnapshot()
         if ownsPanel { engine.panel.hide() }
     }
 
-    func sync(client: (any IMKTextInput)?, commitToDraft: Bool = false) {
-        guard let session = liveSession, let client else { return }
+    enum CommitSource { case key, action, leave }
 
-        if let text = session.consumeCommit() {
+    @discardableResult
+    func sync(client: (any IMKTextInput)?, source: CommitSource = .key) -> String? {
+        guard let session = liveSession, let client else { return nil }
+
+        let committed = session.consumeCommit()
+        if let text = committed {
             DebugLog.write("commit length=\(text.count) hadMarked=\(hasMarkedText) draft=\(draftLayerActive)")
             engine.usage.record(text, app: bundleID)
-            lastCommitted = text
+            // compositionContext still describes the menu before this key. Actions
+            // record only their verified candidate later in commitForAction.
+            let remember = source == .key && !compositionContext.isRawCodeCommit(text)
             // A commit of only punctuation or digits does not open a draft.
-            if commitToDraft {
-                draft.replace(with: draft.text + text)
-            } else if draftLayerActive, !draft.isEmpty || DraftBuffer.opensDraft(text) {
-                appendToDraft(text, client: client)
+            if source != .action, draftLayerActive, !draft.isEmpty || DraftBuffer.opensDraft(text) {
+                appendToDraft(text, client: client, includeInRecent: remember)
             } else {
-                // The layer was switched off with a draft pending: it goes first.
-                let pending = draft.take()
-                client.insertText(pending + text, replacementRange: NSRange(location: NSNotFound, length: 0))
+                // Replace the marked run in one insertion. An action reads back only the new suffix.
+                let pending = draft
+                let insertion = draft.take() + text
+                draftEndRect = .zero
+                client.insertText(insertion, replacementRange: NSRange(location: NSNotFound, length: 0))
                 hasMarkedText = false
-                recentText.append(pending + text)
+                if remember {
+                    recentText.append(pending)
+                    recentText.append(text)
+                } else {
+                    recentText.reset()
+                }
             }
+        }
+        if source == .leave {
+            // IMK may request a commit without deactivating. Flush before clearing history.
+            flushDraft(client: client)
+            recentText.reset()
         }
 
         let context = session.context()
-        isComposing = context.isComposing
+        compositionContext = context
         let theme = engine.panel.theme
         let inline = appOptions.inline ?? theme.inlinePreedit
 
@@ -655,12 +712,12 @@ final class AIMEInputController: IMKInputController {
 
         // A delayed old-context commit still reaches that client, but cannot replace
         // the shared panel belonging to the newly active field.
-        guard ownsPanel else { return }
+        guard ownsPanel else { return committed }
         scheduleDraftAutoCommit()
         // The quick menu or an action's result list owns the panel until it closes. A
         // modifier release (⌃⌥P lets go of ⌃ and ⌥) also lands here, and must not hide
         // or redraw over it (#31).
-        guard quickMenu == nil, polish == nil else { return }
+        guard quickMenu == nil, polish == nil else { return committed }
         guard isComposing else {
             // A pending draft shows a small hint under it (what the layer is waiting for).
             if draft.isEmpty {
@@ -668,9 +725,14 @@ final class AIMEInputController: IMKInputController {
             } else {
                 engine.panel.show(draftHint, at: cursorRect(client: client))
             }
-            return
+            return committed
         }
 
+        showCandidates(context, client: client)
+        return committed
+    }
+
+    private func showCandidates(_ context: RimeContextSnapshot, client: (any IMKTextInput)?) {
         let composition = context.composition
         let start = composition.utf16Offset(ofUTF8: composition.selectionStart)
         let end = composition.utf16Offset(ofUTF8: composition.selectionEnd)
@@ -688,7 +750,7 @@ final class AIMEInputController: IMKInputController {
         engine.panel.view.onMenu = { [weak self] in self?.openMenu(client: nil) }
         engine.panel.view.onSelect = { [weak self] index in self?.select(index) }
         engine.panel.view.onPage = { [weak self] backward in self?.page(backward: backward) }
-        engine.panel.view.forcePreedit = !inline
+        engine.panel.view.forcePreedit = !(appOptions.inline ?? engine.panel.theme.inlinePreedit)
         engine.panel.show(state, at: cursorRect(client: client))
     }
 

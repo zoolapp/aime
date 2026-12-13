@@ -257,6 +257,123 @@ extension PackageManagerTests {
         #expect(try Data(contentsOf: cached) == data)
     }
 
+    @Test func rejectsUnsafePackageIDsAndManifestPaths() throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let manager = manager([])
+        let archive = root.appendingPathComponent("demo.txt")
+        try Data("v1".utf8).write(to: archive)
+        var record = try manager.install(package("demo", archive: archive), archive: archive)
+        let manifest = manager.manifestURL("demo")
+        for name in ["", ".", "..", "/x", "a//x", "a/./x", "a/../x", "a/", "a\\x", "a\0x", "a\tx",
+                     "aime/packages/demo.json", "build/x", "test.userdb/x", "demo.custom.yaml"] {
+            record.files = [name: record.sha256]
+            try PackageManager.encoder.encode(record).write(to: manifest)
+            #expect(manager.installed("demo") == nil, "Rejected \(name.debugDescription)")
+        }
+        record.files = [:]
+        record.id = "other"
+        try PackageManager.encoder.encode(record).write(to: manifest)
+        #expect(manager.installed("demo") == nil)
+        record.id = "../x"
+        let sentinel = paths.aimeDir.appendingPathComponent("x.json")
+        let data = try PackageManager.encoder.encode(record)
+        try data.write(to: sentinel)
+        #expect(manager.installed(record.id) == nil)
+        #expect(throws: (any Error).self) { try manager.uninstall(record.id) }
+        #expect(throws: (any Error).self) { try manager.install(package(record.id, archive: archive), archive: archive) }
+        #expect((try? Data(contentsOf: sentinel)) == data)
+    }
+
+    @Test(arguments: ["../x", "a/../../x", "link/x"], [false, true])
+    func unsafeOldFileAbortsWholePackageChange(relative: String, upgrade: Bool) throws {
+        let fm = FileManager.default
+        defer { try? fm.removeItem(at: root) }
+        let manager = manager([])
+        let v1 = try makeArchive("v1", files: ["0.txt": "old", "link/x": "keep"])
+        var record = try manager.install(package("demo", archive: v1), archive: v1)
+        let sentinel = root.appendingPathComponent("x")
+        try Data("keep".utf8).write(to: sentinel)
+        let manifest = manager.manifestURL("demo")
+        if relative == "link/x" {
+            let link = paths.userDataDir.appendingPathComponent("link")
+            try fm.removeItem(at: link)
+            try fm.createSymbolicLink(at: link, withDestinationURL: root)
+        } else {
+            try fm.createDirectory(at: paths.userDataDir.appendingPathComponent("a"), withIntermediateDirectories: true)
+            record.files[relative] = try PackageManager.sha256(of: sentinel)
+            try PackageManager.encoder.encode(record).write(to: manifest)
+        }
+        let original = try Data(contentsOf: manifest)
+        #expect(manager.installed("demo") == nil)
+        if upgrade {
+            let v2 = try makeArchive("v2", files: ["new.txt": "new"])
+            let pkg = try package("demo", archive: v2, tag: "2.0")
+            #expect(throws: (any Error).self) { try manager.install(pkg, archive: v2) }
+            #expect(!fm.fileExists(atPath: paths.userDataDir.appendingPathComponent("new.txt").path))
+        } else {
+            #expect(throws: (any Error).self) { try manager.uninstall("demo") }
+        }
+        #expect((try? Data(contentsOf: sentinel)) == Data("keep".utf8))
+        #expect((try? Data(contentsOf: paths.userDataDir.appendingPathComponent("0.txt"))) == Data("old".utf8))
+        #expect((try? Data(contentsOf: manifest)) == original)
+    }
+
+    @Test(arguments: [false, true])
+    func internalDictionaryLinkNeverChangesItsTarget(upgrade: Bool) throws {
+        let fm = FileManager.default
+        defer { try? fm.removeItem(at: root) }
+        let manager = manager([])
+        let v1 = try makeArchive("v1", files: ["cn_dicts/base.txt": "old", "cn_dicts/obsolete.txt": "keep"])
+        try manager.install(package("demo", archive: v1), archive: v1)
+        let link = paths.userDataDir.appendingPathComponent("cn_dicts")
+        let target = paths.userDataDir.appendingPathComponent("original")
+        try fm.moveItem(at: link, to: target)
+        try fm.createSymbolicLink(atPath: link.path, withDestinationPath: "original")
+
+        #expect(manager.installed("demo")?.version == "1.0")
+        #expect(manager.installedPackages().map(\.id) == ["demo"])
+        if upgrade {
+            let v2 = try makeArchive("v2", files: ["cn_dicts/base.txt": "new", "cn_dicts/added.txt": "added"])
+            try manager.install(package("demo", archive: v2, tag: "2.0"), archive: v2)
+            #expect(manager.installed("demo")?.version == "2.0")
+            #expect(try Data(contentsOf: link.appendingPathComponent("base.txt")) == Data("new".utf8))
+        } else {
+            try manager.uninstall("demo")
+            #expect(manager.installed("demo") == nil)
+            #expect(!fm.fileExists(atPath: link.path))
+        }
+        #expect(try fm.contentsOfDirectory(atPath: target.path).sorted() == ["base.txt", "obsolete.txt"])
+        #expect(try Data(contentsOf: target.appendingPathComponent("base.txt")) == Data("old".utf8))
+        #expect(try Data(contentsOf: target.appendingPathComponent("obsolete.txt")) == Data("keep".utf8))
+    }
+
+    @Test func downloadRechecksCacheAfterFetch() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let payload = root.appendingPathComponent("demo.txt")
+        let data = Data("new".utf8)
+        try data.write(to: payload)
+        let pkg = try package("demo", archive: payload)
+        let sentinel = root.appendingPathComponent("\(pkg.sha256.prefix(16))-demo.txt")
+        try Data("keep".utf8).write(to: sentinel)
+        let manager = PackageManager(paths: paths) { _ in
+            try FileManager.default.removeItem(at: paths.cacheDir)
+            try FileManager.default.createSymbolicLink(at: paths.cacheDir, withDestinationURL: root)
+            return data
+        }
+        await #expect(throws: (any Error).self) { try await manager.download(pkg) }
+        #expect(try Data(contentsOf: sentinel) == Data("keep".utf8))
+    }
+
+    @Test func installChecksParentBeforeCreatingDirectories() throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let link = paths.userDataDir.appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: root)
+        let zip = try makeArchive("v1", files: ["link/new/x": "new"])
+        let pkg = try package("demo", archive: zip)
+        #expect(throws: (any Error).self) { try manager([]).install(pkg, archive: zip) }
+        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("new").path))
+    }
+
     @Test func oldInstalledManifestStillDecodes() throws {
         let manager = manager([])
         try FileManager.default.createDirectory(at: paths.packagesDir, withIntermediateDirectories: true)

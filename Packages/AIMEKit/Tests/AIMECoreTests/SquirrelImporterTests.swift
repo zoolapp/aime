@@ -57,6 +57,54 @@ struct SquirrelImporterTests {
         #expect(Set(skipped) == ["build", "installation.yaml", "user.yaml", "squirrel.yaml", "rime_ice.userdb", ".specstory", "README.md", "go.work"])
     }
 
+    @Test(arguments: ["aime", "AiMe"])
+    func importPreservesControlDirectoryAndLock(name: String) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: source.appendingPathComponent(name), withIntermediateDirectories: true)
+        try fm.createDirectory(at: paths.generatedDir, withIntermediateDirectories: true)
+        let sentinel = paths.generatedDir.appendingPathComponent("sentinel")
+        try Data("keep".utf8).write(to: sentinel)
+        let lock = try #require(WorkspaceLock.acquire(paths))
+        let lockPath = paths.aimeDir.appendingPathComponent(".lock").path
+        let inode = try #require(fm.attributesOfItem(atPath: lockPath)[.systemFileNumber] as? NSNumber)
+
+        let importer = SquirrelImporter(paths: paths, source: source)
+        let plan = try importer.plan()
+        #expect(plan.actions.contains {
+            if case let .skip(path, reason) = $0 { return path == name && !reason.isEmpty }
+            return false
+        })
+        let report = try withExtendedLifetime(lock) { try importer.execute(plan) }
+        #expect(!report.copied.contains(name))
+        #expect(try Data(contentsOf: sentinel) == Data("keep".utf8))
+        #expect(try fm.attributesOfItem(atPath: lockPath)[.systemFileNumber] as? NSNumber == inode)
+    }
+
+    @Test func executeSkipsExplicitControlDirectoryCopy() throws {
+        let linked = source.appendingPathComponent("lua")
+        try FileManager.default.createSymbolicLink(at: source.appendingPathComponent("AIME"), withDestinationURL: linked)
+        let importer = SquirrelImporter(paths: paths, source: source)
+        let report = try importer.execute(.init(source: source, actions: [.copy("AIME")]))
+        #expect(report.copied.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: linked.appendingPathComponent("import-report.json").path))
+    }
+
+    @Test(arguments: ["aime", "aime/imported"])
+    func rejectsLinkedControlDirectoriesBeforeWriting(relative: String) throws {
+        let fm = FileManager.default
+        let link = paths.userDataDir.appendingPathComponent(relative)
+        let outside = source.deletingLastPathComponent().appendingPathComponent("outside")
+        try fm.createDirectory(at: outside, withIntermediateDirectories: true)
+        try fm.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: link, withDestinationURL: outside)
+        if relative == "aime" { #expect(WorkspaceLock.acquire(paths) == nil) }
+        let importer = SquirrelImporter(paths: paths, source: source)
+        let plan = try importer.plan()
+        let error = #expect(throws: CocoaError.self) { try importer.execute(plan) }
+        #expect(error?.localizedDescription == "AIME 目录 \(relative) 是符号链接，为防止误写已停止；请改为普通文件夹")
+        #expect(try fm.contentsOfDirectory(atPath: outside.path).isEmpty)
+    }
+
     @Test func importsWithoutTouchingSource() throws {
         let before = try fingerprint()
         let importer = SquirrelImporter(paths: paths, source: source)
@@ -186,6 +234,19 @@ extension SquirrelImporterTests {
 }
 
 extension SquirrelImporterTests {
+    @Test func mergeWarningDoesNotWriteThroughLinkedControlDirectory() throws {
+        let fm = FileManager.default
+        let importer = SquirrelImporter(paths: paths, source: source)
+        _ = try importer.execute(importer.plan())
+        let original = try Data(contentsOf: SquirrelImporter.Report.url(paths))
+        let target = paths.userDataDir.appendingPathComponent("original")
+        try fm.moveItem(at: paths.aimeDir, to: target)
+        try fm.createSymbolicLink(at: paths.aimeDir, withDestinationURL: target)
+        #expect(throws: CocoaError.self) { try WorkspaceLock.acquireChecked(paths) }
+        SquirrelImporter.Report.appendWarning(SquirrelImporter.Report.mergeFailed(1), paths: paths)
+        #expect(try Data(contentsOf: target.appendingPathComponent("import-report.json")) == original)
+    }
+
     @Test func laterMergeFailuresAreRecordedOnceInTheReport() throws {
         let importer = SquirrelImporter(paths: paths, source: source)
         _ = try importer.execute(importer.plan())

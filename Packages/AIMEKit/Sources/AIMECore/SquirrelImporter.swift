@@ -61,7 +61,8 @@ public struct SquirrelImporter: Sendable {
         /// Records a problem found after the import itself (e.g. a snapshot merge that
         /// failed), so Settings shows it instead of a plain success.
         public static func appendWarning(_ warning: String, paths: AIMEPaths) {
-            guard var report = load(paths), !report.warnings.contains(warning) else { return }
+            guard (try? PathSafety.checkedURL("aime/import-report.json", in: paths.userDataDir)) != nil,
+                  var report = load(paths), !report.warnings.contains(warning) else { return }
             // One merge-failure line: a later attempt replaces the earlier count.
             if warning.hasSuffix(mergeFailedSuffix) { report.warnings.removeAll { $0.hasSuffix(mergeFailedSuffix) } }
             report.warnings.append(warning)
@@ -87,6 +88,7 @@ public struct SquirrelImporter: Sendable {
 
     /// Entries that belong to the source installation and must not be carried over.
     static let skipped: [String: String] = [
+        "aime": "reserved for AIME settings, subscriptions, backups and workspace lock",
         "build": "compiled output; AIME rebuilds it",
         "installation.yaml": "per-installation identity",
         "user.yaml": "per-installation state",
@@ -97,6 +99,10 @@ public struct SquirrelImporter: Sendable {
         ".git": "version control metadata",
         ".DS_Store": "Finder metadata",
     ]
+
+    private static func isControlDirectory(_ name: String) -> Bool {
+        name.caseInsensitiveCompare("aime") == .orderedSame
+    }
 
     static let nonConfigNames: Set<String> = ["README", "LICENSE", "go.work", "go.work.sum", "Makefile", "others", "node_modules", "package.json"]
 
@@ -113,7 +119,8 @@ public struct SquirrelImporter: Sendable {
         let names = try fm.contentsOfDirectory(atPath: source.path).sorted()
         let syncDir = customSyncDir
         var actions: [Action] = names.map { name in
-            if let reason = Self.skipped[name] { return .skip(name, reason: reason) }
+            let key = Self.isControlDirectory(name) ? "aime" : name
+            if let reason = Self.skipped[key] { return .skip(name, reason: reason) }
             // Hidden entries (.git, .specstory, .vscode…) and repository files are not
             // part of a Rime configuration and may hold unrelated private data.
             if name.hasPrefix(".") { return .skip(name, reason: "hidden file or folder, not Rime data") }
@@ -156,8 +163,9 @@ public struct SquirrelImporter: Sendable {
         let to = paths.userDataDir.resolvingSymlinksInPath().standardizedFileURL.path + "/"
         guard !from.hasPrefix(to), !to.hasPrefix(from) else { throw ImportError.sameDirectory }
         let layers = ConfigLayers(paths: paths)
+        let importedDir = try PathSafety.checkedURL("aime/imported", in: paths.userDataDir)
         try fm.createDirectory(at: paths.userDataDir, withIntermediateDirectories: true)
-        try fm.createDirectory(at: paths.importedDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: importedDir, withIntermediateDirectories: true)
 
         var report = Report(
             source: source.path, importedAt: Date(), copied: [], customLayers: [], snapshots: [], colorSchemesCarriedOver: []
@@ -166,6 +174,7 @@ public struct SquirrelImporter: Sendable {
         for action in plan.actions {
             switch action {
             case let .copy(name):
+                guard !Self.isControlDirectory(name) else { continue }
                 let incoming = source.appendingPathComponent(name)
                 let destination = paths.userDataDir.appendingPathComponent(name)
                 // Phrase tables may have been edited in AIME since the last import:
@@ -190,7 +199,7 @@ public struct SquirrelImporter: Sendable {
                 }
                 try Self.replace(imported, withCopyOf: incoming)
                 try layers.installShim(target)
-                layers.invalidateBuild(target)
+                try layers.invalidateBuild(target)
                 report.customLayers.append("\(name) → \(imported.path.replacingOccurrences(of: paths.userDataDir.path + "/", with: ""))")
 
             case let .importSnapshots(name):

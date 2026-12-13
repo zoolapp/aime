@@ -50,11 +50,79 @@ public struct ConfigLayers: Sendable {
         return shared
     }
 
-    /// True when `<name>.custom.yaml` exists and was not written by AIME.
-    public func hasForeignCustomFile(_ target: ConfigTarget) -> Bool {
-        let url = shimURL(target)
-        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return false }
-        return !text.hasPrefix(Self.shimMarker)
+    private enum CustomFile {
+        case missing, managed(String), foreign(isSymlink: Bool)
+        case unreadable(PatchReadError)
+    }
+
+    private struct PatchReadError: LocalizedError, CustomStringConvertible {
+        let description: String
+        var errorDescription: String? { description }
+    }
+
+    private func customFile(_ target: ConfigTarget, adoptingLink: Bool = false) throws -> CustomFile {
+        try target.validateName()
+        let relative = "\(target.customName).custom.yaml"
+        let url = try PathSafety.checkedURL(relative, in: paths.userDataDir, allowLeafSymlink: true)
+        func unreadable(_ reason: String, _ action: String) -> CustomFile {
+            .unreadable(PatchReadError(description: "无法读取手写补丁 \(relative)（\(reason)），已保留原文件；请\(action)后重新部署"))
+        }
+        var info = stat()
+        guard lstat(url.path, &info) == 0 else {
+            return errno == ENOENT ? .missing : unreadable("无法访问", "检查文件权限")
+        }
+        let linked = info.st_mode & S_IFMT == S_IFLNK
+        if linked {
+            guard adoptingLink else { return .foreign(isSymlink: true) }
+            guard stat(url.path, &info) == 0 else { return unreadable("链接目标不可用", "检查符号链接") }
+        }
+        guard info.st_mode & S_IFMT == S_IFREG else {
+            return unreadable(info.st_mode & S_IFMT == S_IFDIR ? "同名路径是目录" : "不是普通文件", "移走同名项")
+        }
+        guard let data = try? Data(contentsOf: url) else { return unreadable("读取失败", "检查文件权限") }
+        guard let text = String(data: data, encoding: .utf8) else { return unreadable("不是 UTF-8 编码", "转为 UTF-8 ") }
+        if linked { return .foreign(isSymlink: true) }
+        return text.hasPrefix(Self.shimMarker) ? .managed(text) : .foreign(isSymlink: false)
+    }
+
+    public func hasForeignCustomFile(_ target: ConfigTarget) throws -> Bool {
+        switch try customFile(target) {
+        case .foreign, .unreadable: true
+        case .missing, .managed: false
+        }
+    }
+
+    private static func validateSchemas(_ patch: [ConfigValue.Entry]) throws {
+        for entry in patch where ["schema_list", "schema_list/+", "schema_list/="].contains(entry.key) {
+            for item in entry.value.listValue ?? [] {
+                if let id = item["schema"]?.stringValue { try ConfigTarget.schema(id).validateName() }
+            }
+        }
+    }
+
+    private enum Layer { case imported, generated }
+
+    @discardableResult
+    private func checkTarget(_ target: ConfigTarget, replacing: Layer? = nil, adoptingPatch: Bool = true) throws -> CustomFile {
+        let file = try customFile(target, adoptingLink: adoptingPatch)
+        _ = try PathSafety.checkedURL("aime/imported/\(target.customName).custom.yaml", in: paths.userDataDir,
+                                      allowLeafSymlink: true)
+        _ = try PathSafety.checkedURL("aime/generated/\(target.customName).yaml", in: paths.userDataDir)
+        _ = try PathSafety.checkedURL("build/\(target.configID).yaml", in: paths.userDataDir)
+        // Validate a linked patch only when adopting it. Its contents never determine ownership.
+        if case let .foreign(isSymlink) = file, !isSymlink || adoptingPatch {
+            _ = try PathSafety.checkedURL("aime/backup", in: paths.userDataDir)
+            if target == .default { try Self.validateSchemas(Self.patchEntries(at: shimURL(target))) }
+        }
+        // Validate the other layers before writing. The replacement is checked separately
+        // so a user can still repair a bad schema list.
+        if target == .default {
+            try Self.validateSchemas(defaultsPatch(target))
+            if replacing != .imported { try Self.validateSchemas(importedPatch(target)) }
+            if replacing != .generated { try Self.validateSchemas(generatedPatch(target)) }
+        }
+        if case let .unreadable(error) = file, adoptingPatch { throw error }
+        return file
     }
 
     // MARK: - Layers
@@ -86,9 +154,18 @@ public struct ConfigLayers: Sendable {
         return entries
     }
 
-    public func defaultsPatch(_ target: ConfigTarget) throws -> [ConfigValue.Entry] { try Self.patchEntries(at: defaultsURL(target)) }
-    public func importedPatch(_ target: ConfigTarget) throws -> [ConfigValue.Entry] { try Self.patchEntries(at: importedURL(target)) }
-    public func generatedPatch(_ target: ConfigTarget) throws -> [ConfigValue.Entry] { try Self.patchEntries(at: generatedURL(target)) }
+    public func defaultsPatch(_ target: ConfigTarget) throws -> [ConfigValue.Entry] {
+        try target.validateName()
+        return try Self.patchEntries(at: defaultsURL(target))
+    }
+    public func importedPatch(_ target: ConfigTarget) throws -> [ConfigValue.Entry] {
+        try target.validateName()
+        return try Self.patchEntries(at: importedURL(target))
+    }
+    public func generatedPatch(_ target: ConfigTarget) throws -> [ConfigValue.Entry] {
+        try target.validateName()
+        return try Self.patchEntries(at: generatedURL(target))
+    }
 
     public func generatedValue(_ target: ConfigTarget, keypath: String) -> ConfigValue? {
         (try? generatedPatch(target))?.last { $0.key == keypath }?.value
@@ -202,14 +279,24 @@ public struct ConfigLayers: Sendable {
     /// Writes the composed shim. A pre-existing hand-written custom file is moved into
     /// the imported layer first so nothing the user wrote is lost.
     public func installShim(_ target: ConfigTarget) throws {
+        let file = try checkTarget(target)
+        _ = try checkedDirtyTargets()
         let fm = FileManager.default
         try fm.createDirectory(at: paths.importedDir, withIntermediateDirectories: true)
         try fm.createDirectory(at: paths.generatedDir, withIntermediateDirectories: true)
         let shim = shimURL(target)
-        if hasForeignCustomFile(target) {
+        if case let .foreign(isSymlink) = file {
             let imported = importedURL(target)
+            let destination = isSymlink ? try fm.destinationOfSymbolicLink(atPath: shim.path) : nil
             if fm.fileExists(atPath: imported.path) { try backup(imported) }
-            try fm.moveItem(at: shim, to: imported)
+            if let destination, !destination.hasPrefix("/") {
+                // Keep the original base, including the filesystem's handling of symlinks before "..".
+                let absolute = shim.deletingLastPathComponent().path + "/" + destination
+                try fm.createSymbolicLink(atPath: imported.path, withDestinationPath: absolute)
+                try fm.removeItem(at: shim)
+            } else {
+                try fm.moveItem(at: shim, to: imported)
+            }
         }
         let patch = softenMissingReferences(.map(try composedPatch(target))).entries ?? []
         let header = """
@@ -222,10 +309,9 @@ public struct ConfigLayers: Sendable {
         """
         let body = patch.isEmpty ? "patch: {}\n" : try ConfigValue.map([.init("patch", .map(patch))]).yamlString()
         let contents = header + body
-        if (try? String(contentsOf: shim, encoding: .utf8)) != contents {
-            try contents.write(to: shim, atomically: true, encoding: .utf8)
-            invalidateBuild(target)
-        }
+        if case let .managed(previous) = file, previous == contents { return }
+        try contents.write(to: shim, atomically: true, encoding: .utf8)
+        try invalidateBuild(target)
     }
 
     /// Sets (or removes, when `value` is nil) one keypath in the generated layer.
@@ -240,9 +326,12 @@ public struct ConfigLayers: Sendable {
     }
 
     public func updateGenerated(_ target: ConfigTarget, _ body: (inout [ConfigValue.Entry]) throws -> Void) throws {
+        try checkTarget(target, replacing: .generated)
+        _ = try checkedDirtyTargets()
         // Throws on a corrupt generated file instead of overwriting it with one edit.
         var patch = try generatedPatch(target)
         try body(&patch)
+        try Self.validateSchemas(patch)
         try FileManager.default.createDirectory(at: paths.generatedDir, withIntermediateDirectories: true)
         let header = "# Generated by AIME Settings. Safe to delete to reset visual settings.\n"
         let body = patch.isEmpty ? "patch: {}\n" : try ConfigValue.map([.init("patch", .map(patch))]).yamlString()
@@ -252,10 +341,13 @@ public struct ConfigLayers: Sendable {
 
     /// Replaces the whole imported layer for a target with raw YAML (advanced editor).
     public func writeImported(_ target: ConfigTarget, yaml: String) throws {
+        try checkTarget(target, replacing: .imported)
+        _ = try checkedDirtyTargets()
         let document = try ConfigValue.parse(yaml: yaml)
         if let patch = document["patch"], patch.entries == nil, patch != .null {
             throw LayerError.notAPatch(importedURL(target))
         }
+        try Self.validateSchemas(document["patch"]?.entries ?? [])
         try FileManager.default.createDirectory(at: paths.importedDir, withIntermediateDirectories: true)
         try yaml.write(to: importedURL(target), atomically: true, encoding: .utf8)
         try installShim(target)
@@ -264,7 +356,7 @@ public struct ConfigLayers: Sendable {
     /// Moves a file into `aime/backup/<timestamp>/` instead of deleting it.
     public func backup(_ url: URL) throws {
         let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "")
-        let folder = paths.aimeDir.appendingPathComponent("backup/\(stamp)", isDirectory: true)
+        let folder = try PathSafety.checkedURL("aime/backup/\(stamp)", in: paths.userDataDir)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         var destination = folder.appendingPathComponent(url.lastPathComponent)
         if FileManager.default.fileExists(atPath: destination.path) {
@@ -279,11 +371,13 @@ public struct ConfigLayers: Sendable {
     /// the same second would be missed. Edited targets are recorded as dirty and their
     /// built files are dropped right before the next deploy (`prepareForDeploy`), which
     /// keeps `build/` readable for the settings UI in the meantime.
-    public func invalidateBuild(_ target: ConfigTarget) {
-        var dirty = Self.readList(dirtyListURL)
+    public func invalidateBuild(_ target: ConfigTarget) throws {
+        try target.validateName()
+        _ = try readList(deployingListURL)
+        var dirty = try readList(dirtyListURL)
         dirty.insert(target.configID)
-        try? FileManager.default.createDirectory(at: paths.aimeDir, withIntermediateDirectories: true)
-        try? dirty.sorted().joined(separator: "\n").write(to: dirtyListURL, atomically: true, encoding: .utf8)
+        try FileManager.default.createDirectory(at: paths.aimeDir, withIntermediateDirectories: true)
+        try dirty.sorted().joined(separator: "\n").write(to: dirtyListURL, atomically: true, encoding: .utf8)
     }
 
     var dirtyListURL: URL { paths.aimeDir.appendingPathComponent(".dirty") }
@@ -295,12 +389,26 @@ public struct ConfigLayers: Sendable {
 
     /// Everything still waiting for a successful deploy.
     public func dirtyTargets() -> Set<String> {
-        Self.readList(dirtyListURL).union(Self.readList(deployingListURL))
+        (try? checkedDirtyTargets()) ?? []
     }
 
-    static func readList(_ url: URL) -> Set<String> {
-        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
-        return Set(text.split(separator: "\n").map(String.init).filter { !$0.isEmpty })
+    private func checkedDirtyTargets() throws -> Set<String> {
+        try readList(dirtyListURL).union(readList(deployingListURL))
+    }
+
+    private func readList(_ url: URL) throws -> Set<String> {
+        let file = try PathSafety.checkedURL("aime/\(url.lastPathComponent)", in: paths.userDataDir)
+        let data: Data
+        do { data = try Data(contentsOf: file) }
+        catch CocoaError.fileReadNoSuchFile { return [] }
+        // Split on LF bytes so a CR stays on its own invalid line, not the next target.
+        var names = Set<String>()
+        for line in data.split(separator: 0x0A) {
+            guard let name = String(bytes: line, encoding: .utf8), PathSafety.isSafeComponent(name) else { continue }
+            _ = try PathSafety.checkedURL("build/\(name).yaml", in: paths.userDataDir)
+            names.insert(name)
+        }
+        return names
     }
 
     /// Re-composes every managed shim (picking up hand edits to imported files and new
@@ -309,20 +417,39 @@ public struct ConfigLayers: Sendable {
     /// `markDeployed()` so failed deployments remain retryable.
     @discardableResult
     public func prepareForDeploy(extraTargets: [ConfigTarget] = []) throws -> [String] {
+        // Migrations and vocabulary mounts can write layers too. Check the entire batch first.
+        _ = try checkedDirtyTargets()
+        var blocked: [ConfigTarget: PatchReadError] = [:]
+        func preflight(_ target: ConfigTarget, required: Bool) throws {
+            do { try checkTarget(target, adoptingPatch: required) }
+            catch let error as PatchReadError { blocked[target] = error }
+        }
+        try preflight(.default, required: extraTargets.contains(.default))
+        let subscriptions = SubscriptionManager(paths: paths)
+        let schemas = try subscriptions.checkedMountSchemas()
+        let targets = Set(try checkedManagedTargets() + extraTargets + schemas.map(ConfigTarget.schema))
+        for target in targets.union([.frontend]) where target != .default {
+            try preflight(target, required: targets.contains(target))
+        }
         migrateStyleOverrides()
         migrateSpellingVariants()
         // Vocabulary tables (bundled + subscribed) are regenerated only when their inputs changed.
         do {
-            try SubscriptionManager(paths: paths).ensureTables()
+            try subscriptions.ensureTables(excluding: Set(blocked.keys))
         } catch {
             // Keep the previous tables; vocabulary is never worth failing a deploy for.
             Logger(subsystem: "app.zool.aime", category: "vocabulary").error("vocabulary tables: \(String(describing: error), privacy: .public)")
         }
         // A broken layer aborts the deploy; the previous build stays in place.
-        for target in Set(managedTargets() + extraTargets).sorted(by: { $0.configID < $1.configID }) {
+        let writable = Set(try checkedManagedTargets() + extraTargets).subtracting(blocked.keys)
+        for target in writable.sorted(by: { $0.configID < $1.configID }) {
             try installShim(target)
         }
-        let dirty = dirtyTargets().sorted()
+        // Keep the previous build and all pending edits until every required patch is readable.
+        if !blocked.isEmpty {
+            throw PatchReadError(description: blocked.values.map(\.description).sorted().joined(separator: "\n"))
+        }
+        let dirty = try checkedDirtyTargets().sorted()
         // Hand the pending targets to this deploy (keeping any a failed one left behind);
         // later edits start a fresh dirty list.
         try? dirty.joined(separator: "\n").write(to: deployingListURL, atomically: true, encoding: .utf8)
@@ -336,6 +463,7 @@ public struct ConfigLayers: Sendable {
     /// Acknowledges the deploy started by the last `prepareForDeploy`. Without it (a
     /// failed deploy) its targets stay pending and the next deploy rebuilds them.
     public func markDeployed() {
+        guard (try? readList(deployingListURL)) != nil else { return }
         try? FileManager.default.removeItem(at: deployingListURL)
     }
 
@@ -374,12 +502,18 @@ public struct ConfigLayers: Sendable {
 
     /// Every target that currently has a shim in the user directory.
     public func managedTargets() -> [ConfigTarget] {
-        let fm = FileManager.default
-        guard let names = try? fm.contentsOfDirectory(atPath: paths.userDataDir.path) else { return [] }
-        return names.sorted().compactMap { name in
+        (try? checkedManagedTargets()) ?? []
+    }
+
+    private func checkedManagedTargets() throws -> [ConfigTarget] {
+        let names: [String]
+        do { names = try FileManager.default.contentsOfDirectory(atPath: paths.userDataDir.path) }
+        catch CocoaError.fileReadNoSuchFile { return [] }
+        return try names.sorted().compactMap { name in
             guard name.hasSuffix(".custom.yaml") else { return nil }
             let target = ConfigTarget(customName: String(name.dropLast(".custom.yaml".count)))
-            return hasForeignCustomFile(target) ? nil : target
+            guard case .managed = try customFile(target) else { return nil }
+            return target
         }
     }
 }

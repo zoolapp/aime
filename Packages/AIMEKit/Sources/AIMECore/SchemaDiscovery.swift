@@ -39,7 +39,7 @@ public enum SchemaDiscovery {
             }
         }
         guard let schema = (try? ConfigValue.parse(yaml: block.joined(separator: "\n")))?["schema"],
-              let id = schema["schema_id"]?.stringValue else { return nil }
+              let id = schema["schema_id"]?.stringValue, PathSafety.isSafeComponent(id) else { return nil }
         let authors = schema["author"]?.listValue?.compactMap(\.stringValue) ?? [schema["author"]?.stringValue].compactMap { $0 }
         return SchemaInfo(
             id: id,
@@ -54,12 +54,18 @@ public enum SchemaDiscovery {
 extension SettingsStore {
     /// Writes a new `schema_list` into the generated default layer.
     public func setEnabledSchemas(_ ids: [String]) throws {
+        for id in ids { try ConfigTarget.schema(id).validateName() }
         let list = ConfigValue.list(ids.map { .map([.init("schema", .string($0))]) })
         try layers.setGenerated(.default, keypath: "schema_list", value: list)
     }
 
     /// `schema_list` including a pending (not yet deployed) change.
     public func pendingSchemas() -> [String] {
+        pendingSchemaIDs.filter(PathSafety.isSafeComponent)
+    }
+
+    /// Keep invalid names visible to deploy preflight, which must reject the whole list.
+    var pendingSchemaIDs: [String] {
         let list = layers.generatedValue(.default, keypath: "schema_list") ?? built(.default)?.value(at: "schema_list")
         return (list?.listValue ?? []).compactMap { $0["schema"]?.stringValue }
     }

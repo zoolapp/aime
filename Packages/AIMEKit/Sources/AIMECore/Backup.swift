@@ -258,7 +258,22 @@ public struct BackupManager: Sendable {
                     try preserve(target, inside: relative.hasPrefix("stats/") ? statsDirectory : paths.userDataDir)
                 }
                 try createParents(of: target)
-                try fm.copyItem(at: opened.content.appendingPathComponent(relative), to: target)
+                let source = opened.content.appendingPathComponent(relative)
+                if relative.lowercased() == "rime/aime/features.json" {
+                    // Consent is local. Preserve unknown settings and never publish the archived grant.
+                    var data = try Data(contentsOf: source)
+                    guard var features = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                        throw BackupError.notABackup
+                    }
+                    // Older backups without this key already default to denied.
+                    if features["aiRemoteAllowed"] != nil {
+                        features["aiRemoteAllowed"] = false
+                        data = try JSONSerialization.data(withJSONObject: features, options: [.prettyPrinted, .sortedKeys])
+                    }
+                    try data.write(to: target, options: .atomic)
+                } else {
+                    try fm.copyItem(at: source, to: target)
+                }
             }
         } catch {
             for original in originals.reversed() {

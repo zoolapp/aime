@@ -12,6 +12,32 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.1.15] - 2026-12-13
+
+> Stable release · Developer ID signed · notarization in progress
+
+### Changed
+
+- With the draft layer on, running an AI action during composition first inserts the draft into the text field. The action processes only the candidate you just confirmed.
+- Improved long-press detection for the quick menu. When the system omits left and right modifier flags, AIME uses key codes to distinguish left and right ⌥ (#41).
+
+### Fixed
+
+- AI actions now skip raw input committed straight into the text field with Return, and pinyin automatically inserted when you leave a text field, deploy, or sync. You can still select that text to process it.
+- Restoring feature settings from a backup keeps the AI endpoint and other settings. Before using remote AI, grant permission again in AI Assistant on this Mac.
+- AIME blocks paths that point outside the intended directories when refreshing or removing vocabulary subscriptions and when upgrading or uninstalling dictionary packages, protecting other files from changes or deletion.
+- When saving settings or deploying, AIME rejects names that could cause writes or deletions outside the intended directories.
+- Deployment skips unreadable hand-written patches and leaves them intact. Only a required patch triggers a message with the filename and recovery steps. Invalid entries in the pending deployment list no longer block saving settings or deploying.
+- AIME now handles both absolute and relative symlinks when adopting a top-level `*.custom.yaml`. The link in `aime/imported/` still points to the original file, so hand-written patches take effect alongside settings without changing that file.
+- If `aime/`, `aime/imported/`, `aime/generated/` or `build/` in the AIME workspace is a symlink, AIME stops writing and asks you to replace the link with a regular folder.
+- Path errors include the relative path, and `aime subscribe remove` reports missing subscriptions and exits with a nonzero status.
+- Deployment and `aime bench` no longer report a false “invalid path” error for `aime/.lock` when the workspace is under `/private/tmp` or accessed through a symlink.
+- When importing Squirrel settings, AIME skips any top-level `aime` folder, regardless of capitalization, to preserve existing settings, dictionary subscriptions and backups.
+
+### Security
+
+- AI vocabulary extraction no longer passes your local phrase table to the AI module for processing.
+
 ## [0.1.14] - 2026-11-29
 
 > Stable release · Developer ID signed · notarized by Apple
@@ -266,7 +292,8 @@ The first public developer preview.
 - The installer is signed with ZOOL LLC's Developer ID; Apple notarization is still pending, so the first launch needs Control-click › Open in Finder.
 - The `aime` command-line tool supports Apple silicon only.
 
-[Unreleased]: https://github.com/zoolapp/aime/compare/v0.1.14...HEAD
+[Unreleased]: https://github.com/zoolapp/aime/compare/v0.1.15...HEAD
+[0.1.15]: https://github.com/zoolapp/aime/compare/v0.1.14...v0.1.15
 [0.1.14]: https://github.com/zoolapp/aime/compare/v0.1.13...v0.1.14
 [0.1.13]: https://github.com/zoolapp/aime/compare/v0.1.12...v0.1.13
 [0.1.12]: https://github.com/zoolapp/aime/compare/v0.1.11...v0.1.12

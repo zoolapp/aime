@@ -27,6 +27,13 @@ struct SettingsDataTests {
         #expect(CustomPhrases(parsing: output) == phrases)
     }
 
+    @Test func filtersExistingPhraseTextRegardlessOfCode() {
+        let phrases = CustomPhrases(parsing: "已有词\tyyc\n")
+        let terms = [CustomPhrases.Phrase(text: "已有词", code: "yiyouci"),
+                     CustomPhrases.Phrase(text: "新词", code: "xinci")]
+        #expect(phrases.newTerms(from: terms, text: \.text) == [terms[1]])
+    }
+
     @Test func discoversSchemasFromBothDirs() throws {
         try "schema:\n  schema_id: demo\n  name: 演示\n  author:\n    - 甲\nengine: {}\n".write(
             to: paths.sharedDataDir!.appendingPathComponent("demo.schema.yaml"), atomically: true, encoding: .utf8)

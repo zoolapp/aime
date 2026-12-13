@@ -227,29 +227,49 @@ public struct SubscriptionManager: Sendable {
         self.fetchCommitDate = { try await Self.githubCommitDate(for: $0) }
     }
 
-    var listURL: URL { paths.aimeDir.appendingPathComponent("subscriptions.json") }
-    func cacheURL(_ id: String) -> URL { paths.aimeDir.appendingPathComponent("subscriptions/\(id).txt") }
+    var listURL: URL {
+        get throws { try PathSafety.checkedURL("aime/subscriptions.json", in: paths.userDataDir) }
+    }
+    func cacheURL(_ id: String) throws -> URL {
+        let relative = "aime/subscriptions/\(id).txt"
+        guard PathSafety.isSafeComponent(id) else { throw PathSafety.invalidPath(relative) }
+        return try PathSafety.checkedURL(relative, in: paths.userDataDir)
+    }
 
     public func subscriptions() -> [VocabularySubscription] {
-        guard let data = try? Data(contentsOf: listURL) else { return [] }
+        (try? readSubscriptions()) ?? []
+    }
+
+    public func checkedSubscriptions() throws -> [VocabularySubscription] {
+        try PathSafety.checkWorkspaceDirectories(in: paths.userDataDir)
+        return try readSubscriptions()
+    }
+
+    private func readSubscriptions() throws -> [VocabularySubscription] {
+        let data: Data
+        do { data = try Data(contentsOf: listURL) }
+        catch CocoaError.fileReadNoSuchFile { return [] }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return (try? decoder.decode([VocabularySubscription].self, from: data)) ?? []
+        let items = try decoder.decode([VocabularySubscription].self, from: data)
+        return items.filter { PathSafety.isSafeComponent($0.id) }
     }
 
     func save(_ list: [VocabularySubscription]) throws {
+        let url = try listURL
         try FileManager.default.createDirectory(at: paths.aimeDir, withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
-        try encoder.encode(list).write(to: listURL, options: .atomic)
+        try encoder.encode(list).write(to: url, options: .atomic)
     }
 
     /// Serialize subscription metadata/cache commits across the IME and settings processes.
     /// This separate lock is never held over a network await or a workspace deploy.
     private func withSubscriptionLock<T>(_ body: () throws -> T) throws -> T {
+        let lock = try PathSafety.checkedURL("aime/.subscriptions.lock", in: paths.userDataDir)
         try FileManager.default.createDirectory(at: paths.aimeDir, withIntermediateDirectories: true)
-        let fd = open(paths.aimeDir.appendingPathComponent(".subscriptions.lock").path, O_CREAT | O_RDWR, 0o600)
+        let fd = open(lock.path, O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
         guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         defer { close(fd) }
         guard flock(fd, LOCK_EX) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
@@ -290,10 +310,18 @@ public struct SubscriptionManager: Sendable {
         return try await update(id: subscription.id, force: true)?.item ?? subscription
     }
 
-    public func remove(id: String) throws {
+    @discardableResult
+    public func remove(id: String) throws -> Bool {
         try withSubscriptionLock {
-            try save(subscriptions().filter { $0.id != id })
-            try? FileManager.default.removeItem(at: cacheURL(id))
+            let list = subscriptions()
+            guard let item = list.first(where: { $0.id == id }) else { return false }
+            let cache = try cacheURL(item.id)
+            // A failed initial download may have left no cache. Never remove a directory.
+            if unlink(cache.path) != 0 && errno != ENOENT {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            try save(list.filter { $0.id != item.id })
+            return true
         }
     }
 
@@ -353,7 +381,7 @@ public struct SubscriptionManager: Sendable {
                 return UpdateResult(item: requested, contentChanged: false)
             }
         }
-        let cached = cacheURL(id)
+        let cached = try cacheURL(requested.id)
         // A deleted cache cannot satisfy a conditional request's 304 response.
         let etag = FileManager.default.fileExists(atPath: cached.path) ? requested.etag : nil
         let fetched: Result<Response, any Error>
@@ -379,6 +407,8 @@ public struct SubscriptionManager: Sendable {
                 return UpdateResult(item: list[index], contentChanged: false)
             }
             var item = list[index]
+            // The cache directory may have changed while the download was in flight.
+            let cached = try cacheURL(item.id)
             item.lastChecked = now
             var contentChanged = false
             do {
@@ -503,6 +533,7 @@ public struct SubscriptionManager: Sendable {
     /// layer. Returns the number of entries written.
     @discardableResult
     public func rebuild(schemas: [String]) throws -> Int {
+        for schema in schemas { try ConfigTarget.schema(schema).validateName() }
         // Same word from several sources: keep one row per (text, pinyin), highest weight.
         var seen: [String: Int] = [:]
         var entries: [VocabularyEntry] = []
@@ -579,19 +610,27 @@ public struct SubscriptionManager: Sendable {
     /// changed (bundled vocabulary, subscriptions, enabled schemas). Cheap when nothing did.
     @discardableResult
     public func ensureTables() throws -> Bool {
+        try ensureTables(excluding: [])
+    }
+
+    @discardableResult
+    func ensureTables(excluding blocked: Set<ConfigTarget>) throws -> Bool {
+        func writableSchemas() throws -> [String] {
+            try checkedMountSchemas().filter { !blocked.contains(.schema($0)) }
+        }
         let hasShipped = paths.sharedDataDir.map {
             FileManager.default.fileExists(atPath: $0.appendingPathComponent("aime/aime_tech.tsv").path)
         } ?? false
         let items = subscriptions()
-        let signatureURL = paths.aimeDir.appendingPathComponent("subscriptions/.signature")
+        let signatureURL = try PathSafety.checkedURL("aime/subscriptions/.signature", in: paths.userDataDir)
         guard hasShipped || !items.isEmpty else {
             // Nothing subscribed (any more): empty the tables once, keep the mounts cheap.
             guard FileManager.default.fileExists(atPath: signatureURL.path) else { return false }
-            try rebuild(schemas: mountSchemas())
-            try? FileManager.default.removeItem(at: signatureURL)
+            try rebuild(schemas: writableSchemas())
+            if blocked.isEmpty { try? FileManager.default.removeItem(at: signatureURL) }
             return true
         }
-        let schemas = mountSchemas()
+        let schemas = try writableSchemas()
         let signature = tableSignature(schemas: schemas, items: items)
         let tablesExist = ([nil] + DoublePinyin.allCases).allSatisfy {
             FileManager.default.fileExists(atPath: paths.userDataDir.appendingPathComponent(Self.tableFileName(for: $0)).path)
@@ -603,14 +642,22 @@ public struct SubscriptionManager: Sendable {
         }
         if tablesExist, mounted, (try? String(contentsOf: signatureURL, encoding: .utf8)) == signature { return false }
         try rebuild(schemas: schemas)
+        // A partial mount must be retried once the remaining patches are readable.
+        guard blocked.isEmpty else { return true }
         try FileManager.default.createDirectory(at: signatureURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try signature.write(to: signatureURL, atomically: true, encoding: .utf8)
         return true
     }
 
     /// Enabled schemas; before the first build, the schema list of default.yaml.
+    func checkedMountSchemas() throws -> [String] {
+        let schemas = mountSchemas()
+        for schema in schemas { try ConfigTarget.schema(schema).validateName() }
+        return schemas
+    }
+
     func mountSchemas() -> [String] {
-        let pending = SettingsStore(paths: paths).pendingSchemas()
+        let pending = SettingsStore(paths: paths).pendingSchemaIDs
         if !pending.isEmpty { return pending }
         for dir in [paths.userDataDir, paths.sharedDataDir].compactMap(\.self) {
             if let config = try? ConfigValue.load(contentsOf: dir.appendingPathComponent("default.yaml")) {
@@ -625,7 +672,10 @@ public struct SubscriptionManager: Sendable {
         func digest(_ url: URL) -> String { (try? PackageManager.sha256(of: url)) ?? "missing" }
         var parts = ["v4", schemas.sorted().joined(separator: ","), "quality=\(subscriptionQuality)"]
         if let shipped = paths.sharedDataDir?.appendingPathComponent("aime/aime_tech.tsv") { parts.append(digest(shipped)) }
-        for item in items.sorted(by: { $0.id < $1.id }) { parts.append("\(item.id)=\(digest(cacheURL(item.id)))") }
+        for item in items.sorted(by: { $0.id < $1.id }) {
+            let hash = (try? digest(cacheURL(item.id))) ?? "missing"
+            parts.append("\(item.id)=\(hash)")
+        }
         return parts.joined(separator: "|")
     }
 

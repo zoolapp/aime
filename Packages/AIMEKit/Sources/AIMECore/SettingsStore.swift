@@ -17,12 +17,14 @@ public struct SettingsStore: Sendable {
 
     /// The merged config librime produced for `target`, or nil before the first deploy.
     public func built(_ target: ConfigTarget) -> ConfigValue? {
-        try? ConfigValue.load(contentsOf: paths.builtConfig(target.configID))
+        guard PathSafety.isSafeComponent(target.customName) else { return nil }
+        return try? ConfigValue.load(contentsOf: paths.builtConfig(target.configID))
     }
 
     /// Schemas enabled in `schema_list`, in order.
     public func enabledSchemas() -> [String] {
         (built(.default)?.value(at: "schema_list")?.listValue ?? []).compactMap { $0["schema"]?.stringValue }
+            .filter(PathSafety.isSafeComponent)
     }
 
     /// The first enabled schema is what the catalog's `schema`-file settings target.

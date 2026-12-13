@@ -75,12 +75,16 @@ public enum ConfigTarget: Sendable, Hashable, CustomStringConvertible {
 
     public var description: String { configID }
 
+    func validateName() throws {
+        guard PathSafety.isSafeComponent(customName) else { throw PathSafety.invalidPath("\(customName).custom.yaml") }
+    }
+
     public init?(file: String, schemaID: String?) {
         switch file {
         case "default": self = .default
         case "frontend", "aime", "squirrel": self = .frontend
         case "schema":
-            guard let schemaID else { return nil }
+            guard let schemaID, PathSafety.isSafeComponent(schemaID) else { return nil }
             self = .schema(schemaID)
         default: return nil
         }

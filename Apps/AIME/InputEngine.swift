@@ -106,7 +106,12 @@ final class InputEngine {
         observeInputSourceChanges()
         // Never block startup on the lock: if a CLI deploy is running, just load what
         // is already built and skip our own maintenance pass.
-        deployLock = WorkspaceLock.acquire(paths)
+        do {
+            deployLock = try WorkspaceLock.acquireChecked(paths)
+        } catch {
+            deployLock = nil
+            logger.error("workspace lock failed at startup, skipping maintenance: \(error.localizedDescription, privacy: .public)")
+        }
         if deployLock != nil { importExistingRimeConfigOnFirstRun() }
         // nil when nothing was prepared (lock held elsewhere, or a broken layer).
         var dirty: [String]?
@@ -357,7 +362,16 @@ final class InputEngine {
 
     private func drainDeployQueue(attempt: Int = 0) {
         guard deployLock == nil, !queuedRequests.isEmpty else { return }
-        guard let lock = WorkspaceLock.acquire(paths) else {
+        let lock: WorkspaceLock?
+        do {
+            lock = try WorkspaceLock.acquireChecked(paths)
+        } catch {
+            let batch = queuedRequests
+            queuedRequests.removeAll()
+            for item in batch { postResult(ok: false, request: item.request, message: error.localizedDescription) }
+            return
+        }
+        guard let lock else {
             // Held by another process (CLI dry run / sync): retry for up to ~15 s.
             guard attempt < 50 else {
                 let batch = queuedRequests
@@ -475,7 +489,18 @@ final class InputEngine {
     }
 
     private func syncUserData(requests: [String?], importedSnapshots: [String]) {
-        guard deployLock == nil, let lock = WorkspaceLock.acquire(paths) else {
+        let lock: WorkspaceLock?
+        do {
+            lock = deployLock == nil ? try WorkspaceLock.acquireChecked(paths) : nil
+        } catch {
+            showStatus(error.localizedDescription)
+            if !importedSnapshots.isEmpty {
+                SquirrelImporter.Report.appendWarning(SquirrelImporter.Report.mergeFailed(importedSnapshots.count), paths: paths)
+            }
+            for request in requests { postResult(ok: false, request: request, message: error.localizedDescription) }
+            return
+        }
+        guard let lock else {
             showStatus("另一个部署正在进行")
             if !importedSnapshots.isEmpty {
                 SquirrelImporter.Report.appendWarning(SquirrelImporter.Report.mergeFailed(importedSnapshots.count), paths: paths)

@@ -221,6 +221,116 @@ struct ModifierHoldTests {
         #expect(consumed)
     }
 
+    struct Side: Sendable {
+        let key: ModifierHold.Key
+        let flag, own, other: UInt
+        let code, oppositeCode: UInt16
+    }
+
+    static let sides: [Side] = [
+        Side(key: .optionLeft, flag: 1 << 19, own: 1 << 5, other: 1 << 6, code: 58, oppositeCode: 61),
+        Side(key: .optionRight, flag: 1 << 19, own: 1 << 6, other: 1 << 5, code: 61, oppositeCode: 58),
+        Side(key: .controlLeft, flag: 1 << 18, own: 1, other: 1 << 13, code: 59, oppositeCode: 62),
+        Side(key: .controlRight, flag: 1 << 18, own: 1 << 13, other: 1, code: 62, oppositeCode: 59),
+        Side(key: .commandLeft, flag: 1 << 20, own: 1 << 3, other: 1 << 4, code: 55, oppositeCode: 54),
+        Side(key: .commandRight, flag: 1 << 20, own: 1 << 4, other: 1 << 3, code: 54, oppositeCode: 55),
+    ]
+
+    @Test(arguments: sides)
+    func sidedHoldStripsOnlyTheHeldKey(_ side: Side) throws {
+        var hold = ModifierHold(key: side.key)
+        let single = side.flag | side.own
+        let both = single | side.other
+        let armed = hold.modifiersChanged(single)
+        let token = try #require(armed)
+        let fired = hold.fire(token: token)
+        #expect(fired)
+        #expect(hold.withoutHoldKey(single) == 0)
+        #expect(hold.withoutHoldKey(single | shift) == shift)
+        #expect(hold.withoutHoldKey(both) == side.flag | side.other)
+        let joined = hold.consumeRelease(both)
+        #expect(!joined)
+        let released = hold.consumeRelease(side.flag | side.other)
+        #expect(released)
+        #expect(hold.withoutHoldKey(single) == single)
+    }
+
+    @Test(arguments: sides)
+    func genericFlagUsesKeyCodeUntilRelease(_ side: Side) throws {
+        var hold = ModifierHold(key: side.key)
+        let armed = hold.modifiersChanged(side.flag, keyCode: side.code)
+        let token = try #require(armed)
+        let duplicate = hold.modifiersChanged(side.flag, keyCode: side.code)
+        #expect(duplicate == nil)
+        let fired = hold.fire(token: token)
+        #expect(fired)
+        #expect(hold.withoutHoldKey(side.flag) == 0)
+        let stillHeld = hold.consumeRelease(side.flag | shift)
+        #expect(!stillHeld && hold.isFired)
+        let released = hold.consumeRelease(0)
+        #expect(released && !hold.isFired)
+        let wrong = hold.modifiersChanged(side.flag, keyCode: side.oppositeCode)
+        #expect(wrong == nil)
+        _ = hold.modifiersChanged(0, keyCode: side.oppositeCode)
+        let tap = hold.modifiersChanged(side.flag, keyCode: side.code)
+        #expect(tap != nil)
+        _ = hold.modifiersChanged(0, keyCode: side.code)
+        #expect(!hold.isArmed)
+    }
+
+    @Test(arguments: sides)
+    func genericOverlapCancelsUntilUnambiguous(_ side: Side) throws {
+        var hold = ModifierHold(key: side.key)
+        let armed = hold.modifiersChanged(side.flag, keyCode: side.code)
+        let token = try #require(armed)
+        _ = hold.modifiersChanged(side.flag, keyCode: side.oppositeCode)
+        let stale = hold.fire(token: token)
+        #expect(!stale && !hold.isArmed)
+        let ambiguous = hold.modifiersChanged(side.flag, keyCode: side.code)
+        #expect(ambiguous == nil)
+        _ = hold.modifiersChanged(0, keyCode: side.oppositeCode)
+        _ = hold.modifiersChanged(side.flag, keyCode: side.oppositeCode)
+        let joined = hold.modifiersChanged(side.flag, keyCode: side.code)
+        #expect(joined == nil)
+        hold.reset(flags: side.flag)
+        let alreadyDown = hold.modifiersChanged(side.flag, keyCode: side.code)
+        #expect(alreadyDown == nil)
+        hold.reset()
+        let fresh = hold.modifiersChanged(side.flag, keyCode: side.code)
+        let fired = hold.fire(token: fresh ?? -1)
+        #expect(fired)
+        let consumed = hold.consumeRelease(side.flag)
+        #expect(!consumed)
+        _ = hold.modifiersChanged(side.flag, keyCode: side.oppositeCode)
+        #expect(!hold.isFired)
+        #expect(hold.withoutHoldKey(side.flag) == side.flag)
+    }
+
+    @Test(arguments: sides)
+    func deviceBitsOverrideKeyCodeAndMissingEvidenceIsRejected(_ side: Side) {
+        var hold = ModifierHold(key: side.key)
+        let unknown = hold.modifiersChanged(side.flag)
+        #expect(unknown == nil)
+        _ = hold.modifiersChanged(0)
+        let wrong = hold.modifiersChanged(side.flag | side.other, keyCode: side.code)
+        #expect(wrong == nil)
+        let correct = hold.modifiersChanged(side.flag | side.own, keyCode: side.oppositeCode)
+        #expect(correct != nil)
+        _ = hold.modifiersChanged(side.flag | side.own | side.other, keyCode: side.code)
+        #expect(!hold.isArmed)
+    }
+
+    @Test(arguments: [UInt16(56), 60])
+    func shiftEdgesTrackSideWithoutStartingAnOptionHold(_ code: UInt16) {
+        var hold = ModifierHold(key: .optionLeft)
+        _ = hold.modifiersChanged(option | shift, keyCode: code)
+        let shiftSide: UInt = code == 56 ? 1 << 1 : 1 << 2
+        #expect(hold.down == option | shift | shiftSide)
+        let releasedShift = hold.modifiersChanged(option, keyCode: code)
+        #expect(releasedShift == nil)
+        #expect(hold.down == option)
+    }
+
     @Test func withoutHoldKeyKeepsGenericFlagWhileOppositeSideIsDown() {
         var hold = ModifierHold(key: .optionLeft)
         let token = hold.modifiersChanged(lOption) ?? -1

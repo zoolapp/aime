@@ -20,19 +20,19 @@ public struct VocabularyExtractor: Sendable {
     忽略常见词。严格只输出 JSON 数组，不要其他文字：[{"text":"词条","note":"简短类别"}]，最多 40 项。
     """
 
-    public func extract(from text: String, excluding existing: Set<String> = []) async throws -> [Term] {
+    public func extract(from text: String) async throws -> [Term] {
         let reply = try await provider.complete(instructions: Self.instructions, prompt: String(text.prefix(8000)))
-        return try parse(reply, excluding: existing)
+        return try parse(reply)
     }
 
-    func parse(_ reply: String, excluding existing: Set<String>) throws -> [Term] {
+    func parse(_ reply: String) throws -> [Term] {
         struct Item: Decodable { let text: String; let note: String? }
         guard let data = JSONExtractor.firstJSON(in: reply), let items = try? JSONDecoder().decode([Item].self, from: data)
         else { throw AIError.badResponse(String(reply.prefix(120))) }
         var seen = Set<String>()
         return items.compactMap { item in
             let text = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty, text.count <= 24, !existing.contains(text), seen.insert(text).inserted,
+            guard !text.isEmpty, text.count <= 24, seen.insert(text).inserted,
                   let code = Self.inputCode(for: text) else { return nil }
             return Term(text: text, code: code, note: item.note ?? "")
         }

@@ -17,7 +17,7 @@ enum Workspace {
     /// apply even before the user customizes anything.
     /// Takes the workspace lock for the lifetime of a command, or fails fast.
     nonisolated static func lock(_ paths: AIMEPaths) throws -> WorkspaceLock {
-        guard let lock = WorkspaceLock.acquire(paths) else {
+        guard let lock = try WorkspaceLock.acquireChecked(paths) else {
             throw ValidationError("另一个部署/导入正在进行（输入法或其他 aime 进程），请稍后重试。")
         }
         return lock
@@ -78,7 +78,7 @@ enum Workspace {
         let sandboxPaths = AIMEPaths(userDataDir: sandbox)
         // Mark every managed target dirty so the sandbox rebuilds from scratch.
         let layers = ConfigLayers(paths: sandboxPaths)
-        for target in layers.managedTargets() { layers.invalidateBuild(target) }
+        for target in layers.managedTargets() { try layers.invalidateBuild(target) }
         var traits = try options.traits()
         traits.userDataDir = sandbox
         return try deploy(traits: traits, paths: sandboxPaths)

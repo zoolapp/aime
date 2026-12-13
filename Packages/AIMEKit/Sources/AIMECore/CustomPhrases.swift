@@ -96,6 +96,12 @@ public struct CustomPhrases: Sendable, Equatable {
         try serialized.write(to: url, atomically: true, encoding: .utf8)
     }
 
+    /// Filters suggestions by text alone, even when a phrase uses a different input code.
+    public func newTerms<T>(from terms: [T], text: KeyPath<T, String>) -> [T] {
+        let existing = Set(phrases.map(\.text))
+        return terms.filter { !existing.contains($0[keyPath: text]) }
+    }
+
     /// Adds a phrase unless the same text/code pair already exists. Returns whether added.
     @discardableResult
     public mutating func add(_ phrase: Phrase) -> Bool {

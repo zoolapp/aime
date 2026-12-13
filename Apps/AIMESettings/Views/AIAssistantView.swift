@@ -591,8 +591,8 @@ struct AIAssistantView: View {
         working = true
         defer { working = false }
         do {
-            let existing = Set(model.phrases.phrases.map(\.text))
-            terms = try await VocabularyExtractor(provider: provider).extract(from: sourceText, excluding: existing)
+            let extracted = try await VocabularyExtractor(provider: provider).extract(from: sourceText)
+            terms = model.phrases.newTerms(from: extracted, text: \.text)
             chosen = Set(terms.map(\.id))
             message = terms.isEmpty ? "没有找到新词" : nil
         } catch {

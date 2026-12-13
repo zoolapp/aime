@@ -402,7 +402,9 @@ struct Subscribe: AsyncParsableCommand {
         @OptionGroup var workspace: WorkspaceOptions
         @Argument var id: String
         func run() async throws {
-            try SubscriptionManager(paths: workspace.paths).remove(id: id)
+            guard try SubscriptionManager(paths: workspace.paths).remove(id: id) else {
+                throw ValidationError("未找到词库订阅：\(id)")
+            }
             print("removed \(id); tables rebuilt with \(try Subscribe.rebuild(workspace)) entries")
         }
     }

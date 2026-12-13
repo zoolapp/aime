@@ -957,7 +957,7 @@ private struct RestoreConfirmation: View {
             }
             .padding(14)
             .background(Theme.card, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            Text("当前的设置、短语和订阅会被替换。恢复前会自动备份当前配置，放在「自动备份」文件夹里。")
+            Text("当前的设置、短语和订阅会被替换。恢复前会自动备份当前配置，放在「自动备份」文件夹里。恢复功能设置后，需在本机重新允许远端 AI。")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()

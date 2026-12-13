@@ -141,7 +141,7 @@ public struct PackageManager: Sendable {
     private var usesInjectedFetch: Bool
     private let downloadFile: @Sendable (URLRequest) async throws -> (URL, URLResponse)
 
-    static let protectedNames: Set<String> = ["installation.yaml", "user.yaml", "build", "sync", ".git", ".github", "__MACOSX", ".DS_Store"]
+    static let protectedNames: Set<String> = ["installation.yaml", "user.yaml", "build", "sync", ".git", ".github", "__macosx", ".ds_store"]
 
     public init(
         paths: AIMEPaths,
@@ -180,12 +180,36 @@ public struct PackageManager: Sendable {
     public func manifestURL(_ id: String) -> URL { paths.packagesDir.appendingPathComponent("\(id).json") }
 
     public func installed(_ id: String) -> InstalledPackage? {
-        guard let data = try? Data(contentsOf: manifestURL(id)) else { return nil }
-        return try? Self.decoder.decode(InstalledPackage.self, from: data)
+        try? readInstalled(id)?.record
+    }
+
+    public func checkedInstalled(_ id: String) throws -> InstalledPackage? {
+        try PathSafety.checkWorkspaceDirectories(in: paths.userDataDir)
+        return try readInstalled(id)?.record
+    }
+
+    /// Only an absent manifest means a fresh install. Preflight the complete
+    /// record before an upgrade or uninstall can change any workspace files.
+    private func readInstalled(_ id: String) throws -> (record: InstalledPackage, links: Set<String>)? {
+        guard PathSafety.isSafeComponent(id) else { throw PackageError.unknownPackage(id) }
+        let url = try PathSafety.checkedURL("aime/packages/\(id).json", in: paths.userDataDir)
+        let data: Data
+        do { data = try Data(contentsOf: url) }
+        catch CocoaError.fileReadNoSuchFile { return nil }
+        let record = try Self.decoder.decode(InstalledPackage.self, from: data)
+        guard record.id == id else { throw PackageError.extractionFailed("package ID mismatch") }
+        var links = Set<String>()
+        for relative in record.files.keys {
+            guard !Self.isProtected(relative) else { throw PackageError.extractionFailed("protected package path") }
+            let path = try PathSafety.checkedPath(relative, in: paths.userDataDir, allowInternalDirectories: true)
+            if let link = path.link { links.insert(link) }
+        }
+        return (record, links)
     }
 
     public func installedPackages() -> [InstalledPackage] {
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: paths.packagesDir.path)) ?? []
+        guard let directory = try? PathSafety.checkedURL("aime/packages", in: paths.userDataDir),
+              let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return [] }
         return names.filter { $0.hasSuffix(".json") }.sorted().compactMap { installed(String($0.dropLast(5))) }
     }
 
@@ -194,7 +218,7 @@ public struct PackageManager: Sendable {
     /// Downloads (or reads from cache) and installs a registry package.
     @discardableResult
     public func install(_ id: String, progress: (@Sendable (String) -> Void)? = nil) async throws -> InstalledPackage {
-        guard let package = registry.package(id) else { throw PackageError.unknownPackage(id) }
+        guard PathSafety.isSafeComponent(id), let package = registry.package(id) else { throw PackageError.unknownPackage(id) }
         let archive = try await download(package, progress: progress)
         return try install(package, archive: archive, progress: progress)
     }
@@ -203,12 +227,16 @@ public struct PackageManager: Sendable {
     public func download(_ package: DictionaryPackage, progress: (@Sendable (String) -> Void)? = nil) async throws -> URL {
         guard let request = package.source.downloadRequest, let url = request.url else { throw PackageError.noDownloadURL(package.id) }
         let fm = FileManager.default
-        try fm.createDirectory(at: paths.cacheDir, withIntermediateDirectories: true)
         let name = package.source.filename ?? url.lastPathComponent
-        guard !name.isEmpty, !name.contains("/"), !name.contains("..") else {
+        let cacheName = "\(package.sha256.prefix(16))-\(name)"
+        guard PathSafety.isSafeComponent(name), !name.contains(".."), PathSafety.isSafeComponent(cacheName) else {
             throw PackageError.downloadFailed("invalid file name \(name)")
         }
-        let cached = paths.cacheDir.appendingPathComponent("\(package.sha256.prefix(16))-\(name)")
+        func cacheURL() throws -> URL {
+            try PathSafety.checkedURL("aime/cache/\(cacheName)", in: paths.userDataDir)
+        }
+        let cached = try cacheURL()
+        try fm.createDirectory(at: paths.cacheDir, withIntermediateDirectories: true)
         if fm.fileExists(atPath: cached.path), (try? Self.verify(package, payload: cached)) != nil {
             progress?("using cached \(name)")
             return cached
@@ -221,7 +249,7 @@ public struct PackageManager: Sendable {
                 throw PackageError.checksumMismatch(expected: package.sha256, actual: digest)
             }
             try Self.verifyModelSize(package, actual: data.count)
-            try data.write(to: cached, options: .atomic)
+            try data.write(to: cacheURL(), options: .atomic)
         } else {
             // One download call, with no retry loop. URLSession follows the asset redirect.
             let (temporary, response) = try await downloadFile(request)
@@ -230,6 +258,7 @@ public struct PackageManager: Sendable {
                 throw PackageError.downloadFailed("HTTP \(http.statusCode) for \(url.absoluteString)")
             }
             try Self.verify(package, payload: temporary)
+            let cached = try cacheURL()
             if fm.fileExists(atPath: cached.path) { try fm.removeItem(at: cached) }
             try fm.moveItem(at: temporary, to: cached)
         }
@@ -265,26 +294,33 @@ public struct PackageManager: Sendable {
         let root = Self.contentRoot(of: staging)
         let files = Self.installableFiles(in: root)
 
-        let previous = installed(package.id)
+        progress?("installing \(files.count) files")
+        let previous = try readInstalled(package.id)
+        let shared = filesOwnedByOtherPackages(than: package.id)
         let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "")
-        let backupRoot = paths.aimeDir.appendingPathComponent("backup/\(package.id)-\(stamp)", isDirectory: true)
+        let backupPath = "aime/backup/\(package.id)-\(stamp)"
         var backedUp = false
         var manifestFiles: [String: String] = [:]
 
-        progress?("installing \(files.count) files")
         var copied: [URL] = []
         var movedToBackup: [(original: URL, backup: URL, scratch: Bool)] = []
+        var detached: [(original: URL, backup: URL)] = []
         do {
+            for link in previous?.links ?? [] where !shared.contains(where: { $0.hasPrefix(link + "/") }) {
+                let original = try directoryLink(link)
+                let backup = staging.appendingPathComponent(UUID().uuidString)
+                try fm.moveItem(at: original, to: backup)
+                detached.append((original, backup))
+            }
             for relative in files {
                 let source = root.appendingPathComponent(relative)
-                let destination = paths.userDataDir.appendingPathComponent(relative)
+                let destination = try packageFile(relative)
                 try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try ensureInsideWorkspace(destination)
                 if fm.fileExists(atPath: destination.path) {
-                    let ownedByPrevious = previous?.files[relative].map { $0 == (try? Self.sha256(of: destination)) } ?? false
+                    let ownedByPrevious = previous?.record.files[relative].map { $0 == (try? Self.sha256(of: destination)) } ?? false
                     let backup = ownedByPrevious
                         ? fm.temporaryDirectory.appendingPathComponent("aime-pkg-old-\(UUID().uuidString)")
-                        : backupRoot.appendingPathComponent(relative)
+                        : try PathSafety.checkedURL("\(backupPath)/\(relative)", in: paths.userDataDir)
                     try fm.createDirectory(at: backup.deletingLastPathComponent(), withIntermediateDirectories: true)
                     try fm.moveItem(at: destination, to: backup)
                     movedToBackup.append((destination, backup, ownedByPrevious))
@@ -298,6 +334,10 @@ public struct PackageManager: Sendable {
             // Roll back: remove what was copied, restore what was moved aside.
             for url in copied { try? fm.removeItem(at: url) }
             for (original, backup, _) in movedToBackup.reversed() { try? fm.moveItem(at: backup, to: original) }
+            for (original, backup) in detached {
+                try? fm.removeItem(at: original)
+                try? fm.moveItem(at: backup, to: original)
+            }
             throw error
         }
         // Previous versions of our own files are scratch copies; user files stay backed up.
@@ -307,15 +347,15 @@ public struct PackageManager: Sendable {
 
         // Files the previous version installed that the new one no longer ships
         // (unless another package also owns them).
-        let shared = filesOwnedByOtherPackages(than: package.id)
-        for (relative, hash) in previous?.files ?? [:] where manifestFiles[relative] == nil && !shared.contains(relative) {
-            let url = paths.userDataDir.appendingPathComponent(relative)
+        for (relative, hash) in previous?.record.files ?? [:] where manifestFiles[relative] == nil && !shared.contains(relative) {
+            if previous?.links.contains(where: { relative.hasPrefix($0 + "/") }) == true { continue }
+            let url = try packageFile(relative)
             if (try? Self.sha256(of: url)) == hash { try? fm.removeItem(at: url) }
         }
 
         let record = InstalledPackage(
             id: package.id, version: package.version, sha256: package.sha256, installedAt: Date(),
-            files: manifestFiles, backupDir: backedUp ? backupRoot.path : nil,
+            files: manifestFiles, backupDir: backedUp ? paths.userDataDir.appendingPathComponent(backupPath).path : nil,
             sourceURL: package.source.downloadURL?.absoluteString, license: package.license,
             licenseURL: package.licenseURL, attribution: package.attribution
         )
@@ -327,13 +367,22 @@ public struct PackageManager: Sendable {
     /// Removes files installed by a package. Files the user modified since are kept.
     @discardableResult
     public func uninstall(_ id: String) throws -> (removed: [String], kept: [String]) {
-        guard let record = installed(id) else { throw PackageError.notInstalled(id) }
+        guard let (record, links) = try readInstalled(id) else { throw PackageError.notInstalled(id) }
         let fm = FileManager.default
         var removed: [String] = []
         var kept: [String] = []
         let shared = filesOwnedByOtherPackages(than: id)
+        for link in links {
+            if shared.contains(where: { $0.hasPrefix(link + "/") }) {
+                kept.append(link)
+            } else {
+                try fm.removeItem(at: directoryLink(link))
+                removed.append(link)
+            }
+        }
         for (relative, hash) in record.files.sorted(by: { $0.key < $1.key }) {
-            let url = paths.userDataDir.appendingPathComponent(relative)
+            if links.contains(where: { relative.hasPrefix($0 + "/") }) { continue }
+            let url = try packageFile(relative)
             if shared.contains(relative) {
                 kept.append(relative)
             } else if (try? Self.sha256(of: url)) == hash {
@@ -370,15 +419,23 @@ public struct PackageManager: Sendable {
         Set(installedPackages().filter { $0.id != id }.flatMap { $0.files.keys })
     }
 
-    /// Refuses destinations that resolve outside the user directory (e.g. through a
-    /// symlinked folder) — a package must never write elsewhere.
-    func ensureInsideWorkspace(_ destination: URL) throws {
-        let root = paths.userDataDir.resolvingSymlinksInPath().standardizedFileURL.path + "/"
-        let parent = destination.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL.path + "/"
-        guard parent.hasPrefix(root) else { throw PackageError.extractionFailed("path escapes the user directory: \(destination.path)") }
-        if (try? destination.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true {
-            throw PackageError.extractionFailed("refusing to overwrite symlink \(destination.lastPathComponent)")
-        }
+    private func directoryLink(_ relative: String) throws -> URL {
+        let url = try PathSafety.checkedURL(relative, in: paths.userDataDir, allowLeafSymlink: true)
+        guard try PathSafety.isSymlink(url, relative: relative) else { throw PathSafety.invalidPath(relative) }
+        return url
+    }
+
+    private func packageFile(_ relative: String) throws -> URL {
+        guard !Self.isProtected(relative) else { throw PackageError.extractionFailed("protected package path") }
+        return try PathSafety.checkedURL(relative, in: paths.userDataDir)
+    }
+
+    /// Restored manifests must respect the same exclusions as new archives.
+    private static func isProtected(_ relative: String) -> Bool {
+        let name = relative.lowercased()
+        let components = name.components(separatedBy: "/")
+        return components.first == "aime" || components.contains { protectedNames.contains($0) || $0.hasSuffix(".userdb") }
+            || name.hasSuffix(".custom.yaml") || name.hasSuffix(".userdb.txt")
     }
 
     static let encoder: JSONEncoder = {
@@ -428,7 +485,7 @@ public struct PackageManager: Sendable {
     /// Strips a single wrapping directory (common in GitHub archives).
     static func contentRoot(of directory: URL) -> URL {
         let entries = ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [])
-            .filter { !protectedNames.contains($0) }
+            .filter { !protectedNames.contains($0.lowercased()) }
         if entries.count == 1 {
             let only = directory.appendingPathComponent(entries[0])
             var isDirectory: ObjCBool = false
@@ -447,17 +504,12 @@ public struct PackageManager: Sendable {
         let rootPath = root.standardizedFileURL.path + "/"
         for case let url as URL in enumerator {
             let relative = url.standardizedFileURL.path.replacingOccurrences(of: rootPath, with: "")
-            let components = relative.split(separator: "/").map(String.init)
-            if components.contains(where: protectedNames.contains) {
+            if isProtected(relative) {
                 if (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true { enumerator.skipDescendants() }
                 continue
             }
             let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
             guard values?.isSymbolicLink != true, values?.isRegularFile == true else { continue }
-            // Never touch AIME's control directory or live user databases.
-            if components.first == "aime" || components.contains(where: { $0.hasSuffix(".userdb") }) { continue }
-            if components.contains("..") || relative.hasPrefix("/") { continue }
-            if relative.hasSuffix(".custom.yaml") || relative.hasSuffix(".userdb.txt") { continue }
             files.append(relative)
         }
         return files.sorted()

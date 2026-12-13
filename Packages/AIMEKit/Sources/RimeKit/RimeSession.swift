@@ -80,6 +80,25 @@ public struct RimeContextSnapshot: Sendable, Equatable {
     }
 
     public var isComposing: Bool { !composition.preedit.isEmpty || !candidates.isEmpty }
+
+    /// Compare against the snapshot from before the key. A matching menu entry
+    /// (including an English word identical to the input) is a candidate.
+    public func isRawCodeCommit(_ text: String) -> Bool {
+        (text == input || text == composition.textOnLeave(input: input))
+            && !candidates.contains { $0.text == text }
+    }
+
+    /// Only a confirmed prefix and a highlighted choice covering the rest of the
+    /// preedit may make up the preview and the actual commit.
+    public func confirmedActionCandidate(for text: String) -> String? {
+        guard candidates.indices.contains(highlightedIndex), !candidates[highlightedIndex].text.isEmpty,
+              composition.selectionEnd == composition.preedit.utf8.count,
+              composition.selectionStart >= 0, composition.selectionStart < composition.selectionEnd,
+              commitTextPreview == text, text != input || composition.selectionStart == 0,
+              let prefix = String(validating: composition.preedit.utf8.prefix(composition.selectionStart), as: UTF8.self),
+              prefix + candidates[highlightedIndex].text == text else { return nil }
+        return text
+    }
 }
 
 public struct RimeStatusSnapshot: Sendable, Equatable {

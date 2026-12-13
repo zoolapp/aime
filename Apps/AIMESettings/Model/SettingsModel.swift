@@ -496,7 +496,22 @@ final class SettingsModel {
 
     // MARK: - Packages
 
-    func installed(_ id: String) -> InstalledPackage? { _ = revision; return PackageManager(paths: paths).installed(id) }
+    private func readLibrary<T>(fallback: T, _ read: () throws -> T) -> T {
+        let current = revision
+        do { return try read() }
+        catch {
+            // Views read these lists during rendering. Publish the error after that update.
+            let message = error.localizedDescription
+            Task { @MainActor in
+                if revision == current, lastError == nil { lastError = message }
+            }
+            return fallback
+        }
+    }
+
+    func installed(_ id: String) -> InstalledPackage? {
+        readLibrary(fallback: nil) { try PackageManager(paths: paths).checkedInstalled(id) }
+    }
 
     /// Installs a scheme after removing the packages it replaces (asked for in the UI).
     func installReplacing(_ package: DictionaryPackage) async {
@@ -540,7 +555,9 @@ final class SettingsModel {
 
     // MARK: - Subscribed vocabularies
 
-    var subscriptions: [VocabularySubscription] { _ = revision; return SubscriptionManager(paths: paths).subscriptions() }
+    var subscriptions: [VocabularySubscription] {
+        readLibrary(fallback: []) { try SubscriptionManager(paths: paths).checkedSubscriptions() }
+    }
 
     /// Official feeds (aime.zool.app catalog; cached, refreshed once per launch or on demand).
     private(set) var vocabularyCatalog: VocabularyCatalog?
@@ -596,11 +613,11 @@ final class SettingsModel {
         subscriptionNotice = nil
         defer { subscriptionActivity = nil; revision += 1 }
         let manager = SubscriptionManager(paths: paths)
-        let existingIDs = Set(manager.subscriptions().map(\.id))
         do {
+            let existingIDs = Set(try manager.checkedSubscriptions().map(\.id))
             let item = try await manager.add(url: url, name: name, feed: feed)
             if let error = item.lastError {
-                if !existingIDs.contains(item.id) { try? manager.remove(id: item.id) }
+                if !existingIDs.contains(item.id) { _ = try? manager.remove(id: item.id) }
                 lastError = "订阅失败：\(error)"
                 return false
             }

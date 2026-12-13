@@ -195,6 +195,43 @@ struct BackupTests {
         for directory in layers { #expect(try fm.contentsOfDirectory(atPath: directory.path).isEmpty) }
     }
 
+    @Test func restoreRequiresLocalConsentForRemoteAI() throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        var source = AIMEFeatures(usageStats: true)
+        source.aiPolish = true
+        source.aiProvider = "openai"
+        source.aiBaseURL = "https://backup.example.invalid/v1"
+        source.aiModel = "backup-model"
+        source.aiRemoteAllowed = true
+        source.actionHotkeys = [AIMEFeatures.ActionHotkey.translate: "Control+Alt+t"]
+        try source.save(paths)
+        let archive = root.appendingPathComponent("features.aimebackup")
+        try manager.create(at: archive, includeStats: false)
+
+        let local = BackupManager(paths: AIMEPaths(userDataDir: root.appendingPathComponent("local/Rime")),
+                                  statsDirectory: root.appendingPathComponent("local/Stats"))
+        var current = AIMEFeatures()
+        current.aiBaseURL = "https://local.example.invalid/v1"
+        current.aiRemoteAllowed = true
+        try current.save(local.paths)
+        try local.restore(local.open(archive))
+
+        let restored = AIMEFeatures.load(local.paths)
+        #expect(!restored.aiRemoteAllowed)
+        source.aiRemoteAllowed = false
+        #expect(restored == source)
+    }
+
+    @Test func restoreClearsRemoteConsentForCaseVariantFeaturePath() throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let archive = try makeArchive(files: ["rime/AIME/features.json": #"{"aiRemoteAllowed":true,"futureSetting":42}"#])
+        try manager.restore(manager.open(archive))
+        let data = try Data(contentsOf: paths.userDataDir.appendingPathComponent("AIME/features.json"))
+        let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(json["aiRemoteAllowed"] as? Bool == false)
+        #expect(json["futureSetting"] as? Int == 42)
+    }
+
     @Test func restoresIntoAFreshWorkspace() throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let archive = root.appendingPathComponent("fresh.aimebackup")

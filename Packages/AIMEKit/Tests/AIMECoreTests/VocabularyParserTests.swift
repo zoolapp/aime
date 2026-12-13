@@ -91,7 +91,7 @@ struct VocabularyParserTests {
         let manager = SubscriptionManager(paths: paths)
         let item = VocabularySubscription(id: "sample", name: "Sample", url: URL(string: "https://example.invalid/dict.yaml")!, addedAt: Date())
         try manager.save([item])
-        let cache = manager.cacheURL(item.id)
+        let cache = try manager.cacheURL(item.id)
         try fm.createDirectory(at: cache.deletingLastPathComponent(), withIntermediateDirectories: true)
         let content = Data("\u{feff}---\nname: demo\ncolumns: [text, weight, code]\n...\n银行\t20\tyin hang\n银行\t90\tyin hang\n".utf8)
         try content.write(to: cache)

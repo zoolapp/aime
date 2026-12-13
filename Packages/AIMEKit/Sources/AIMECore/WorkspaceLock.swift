@@ -8,15 +8,23 @@ public final class WorkspaceLock: @unchecked Sendable {
 
     private init(descriptor: Int32) { self.descriptor = descriptor }
 
-    /// Returns nil when another process holds the lock and `wait` is false.
+    /// Best-effort acquisition for callers that do not need to distinguish errors from contention.
     public static func acquire(_ paths: AIMEPaths, wait: Bool = false) -> WorkspaceLock? {
-        try? FileManager.default.createDirectory(at: paths.aimeDir, withIntermediateDirectories: true)
-        let path = paths.aimeDir.appendingPathComponent(".lock").path
-        let fd = open(path, O_CREAT | O_RDWR, 0o644)
-        guard fd >= 0 else { return nil }
+        try? acquireChecked(paths, wait: wait)
+    }
+
+    /// Only contention returns nil. Invalid paths must not trigger retries.
+    public static func acquireChecked(_ paths: AIMEPaths, wait: Bool = false) throws -> WorkspaceLock? {
+        let relative = "aime/.lock"
+        let lock = try PathSafety.checkedURL(relative, in: paths.userDataDir)
+        try FileManager.default.createDirectory(at: lock.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let fd = open(lock.path, O_CREAT | O_RDWR | O_NOFOLLOW, 0o644)
+        guard fd >= 0 else { throw PathSafety.posixError(errno, relative: relative) }
         guard flock(fd, LOCK_EX | (wait ? 0 : LOCK_NB)) == 0 else {
+            let code = errno
             close(fd)
-            return nil
+            if code == EWOULDBLOCK { return nil }
+            throw PathSafety.posixError(code, relative: relative)
         }
         return WorkspaceLock(descriptor: fd)
     }

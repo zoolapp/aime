@@ -7,8 +7,8 @@ public import Foundation
 /// The hold only fires when the chosen modifier is the *only* one down and no other key
 /// is pressed meanwhile, so shortcuts like ⌥← or ⌘C are never mistaken for a hold.
 ///
-/// Left and right keys are told apart with the device-dependent bits in the same
-/// `modifierFlags` raw value (`NX_DEVICELALTKEYMASK` and friends): the plain
+/// Left and right keys are told apart with device-dependent bits in `modifierFlags`
+/// or, when absent, the key code on the modifier's down edge. The plain
 /// `.option`/`.control`/`.command` cases accept either side, `…Left`/`…Right` only one.
 public struct ModifierHold: Sendable, Equatable {
     public enum Key: String, Sendable, Codable, CaseIterable {
@@ -46,7 +46,7 @@ public struct ModifierHold: Sendable, Equatable {
 
         /// Device-dependent bits of *both* sides of this key; zero for `off`.
         /// Watched so the opposite side pressing or joining still invalidates a hold.
-        var deviceMask: UInt {
+        public var deviceMask: UInt {
             switch self {
             case .option, .optionLeft, .optionRight: (1 << 5) | (1 << 6)
             case .control, .controlLeft, .controlRight: (1 << 0) | (1 << 13)
@@ -71,21 +71,47 @@ public struct ModifierHold: Sendable, Equatable {
 
     public init(key: Key = .option) { self.key = key }
 
-    /// `flags & relevantMask` must satisfy `matches` for the hold to count:
-    /// the key's own bits and nothing else. `relevantMask` adds the device bits of the
-    /// key's both sides, so the opposite side joining reads as a second key — not a
-    /// plain hold — for both sided and unsided keys.
-    private var relevantMask: UInt { Self.modifierMask | key.deviceMask }
-    /// "The hold key alone is down": generic flag set, and the device bits show either
-    /// the required side alone, or (for an unsided key) either side alone — or no side
-    /// bit at all when the source hides it (virtual keyboards, remote sessions).
-    private func matches(_ down: UInt) -> Bool {
-        guard let flag = key.cocoaFlag else { return false }
-        guard down & Self.modifierMask == flag else { return false }
+    private(set) var down: UInt = 0
+    private static let modifiers: [(flag: UInt, left: UInt, right: UInt, leftCode: UInt16, rightCode: UInt16)] = [
+        (1 << 19, 1 << 5, 1 << 6, 58, 61),  // Option
+        (1 << 18, 1 << 0, 1 << 13, 59, 62), // Control
+        (1 << 20, 1 << 3, 1 << 4, 55, 54),  // Command
+        (1 << 17, 1 << 1, 1 << 2, 56, 60),  // Shift
+    ]
+
+    /// Only a rising generic flag identifies a new press. While it stays set, another
+    /// side's event could be either a press or a release. Keep both bits as a veto
+    /// until the flag clears or an explicit device snapshot resolves the ambiguity.
+    private func normalized(_ flags: UInt, keyCode: UInt16?) -> UInt {
+        guard let keyCode else { return flags }
+        var result = flags
+        for modifier in Self.modifiers where flags & modifier.flag != 0 {
+            let mask = modifier.left | modifier.right
+            guard flags & mask == 0 else { continue }
+            let side: UInt = switch keyCode {
+            case modifier.leftCode: modifier.left
+            case modifier.rightCode: modifier.right
+            default: 0
+            }
+            if down & modifier.flag == 0 {
+                result |= side
+            } else {
+                let previous = down & mask
+                result |= side != 0 && side != previous ? mask : previous
+            }
+        }
+        return result
+    }
+
+    /// Fixed diagnostic labels for the last modifier change.
+    public var rejectionReason: String? {
+        guard let flag = key.cocoaFlag else { return "disabled" }
+        guard down & flag != 0 else { return "notHeld" }
+        guard down & Self.modifierMask == flag else { return "otherModifier" }
         let sides = down & key.deviceMask
-        if let side = key.sideMask { return sides == side }
-        // Unsided: zero side bits is fine; exactly one side is fine; both is two keys.
-        return sides == 0 || sides & (sides - 1) == 0
+        if sides == key.deviceMask { return "ambiguousSides" }
+        if let side = key.sideMask, sides != side { return sides == 0 ? "missingSide" : "wrongSide" }
+        return nil
     }
     /// The key's own target bit pattern (generic flag + required side, if any); used
     /// where "remove the held key from flags" wants one mask, not a predicate.
@@ -94,27 +120,28 @@ public struct ModifierHold: Sendable, Equatable {
         return flag | (key.sideMask ?? 0)
     }
 
-    /// Ends the input context and invalidates any timer from its previous hold.
-    public mutating func reset() {
+    /// A key already held on activation or wake has no new press edge.
+    public mutating func reset(flags: UInt = 0) {
         cancel()
+        down = flags
     }
 
     /// Feed every modifier change with the *unmasked* `modifierFlags` raw value —
     /// sided keys need the device bits the caller strips for librime. Returns a token
     /// when the caller should start the timer (`duration`) and then call `fire(token:)`.
-    public mutating func modifiersChanged(_ flags: UInt) -> Int? {
-        let down = flags & relevantMask
-        guard key.cocoaFlag != nil else { return nil }
-        if matches(down), !isArmed, !isFired {
-            isArmed = true
-            token += 1
-            return token
-        }
-        if !matches(down) {
-            // Released, the wrong side, or another modifier joined: not a plain hold.
+    public mutating func modifiersChanged(_ flags: UInt, keyCode: UInt16? = nil) -> Int? {
+        down = normalized(flags, keyCode: keyCode)
+        if rejectionReason != nil {
             if isArmed { isArmed = false; token += 1 }
+            if down & key.deviceMask == key.deviceMask, flags & key.deviceMask == 0 {
+                isFired = false
+            }
+            return nil
         }
-        return nil
+        guard !isArmed, !isFired else { return nil }
+        isArmed = true
+        token += 1
+        return token
     }
 
     /// Any key press while armed turns the hold into an ordinary shortcut.
@@ -124,6 +151,7 @@ public struct ModifierHold: Sendable, Equatable {
 
     /// Leaving a field invalidates its pending timer without reusing a token.
     public mutating func cancel() {
+        down = 0
         token += 1
         isArmed = false
         isFired = false
@@ -141,12 +169,13 @@ public struct ModifierHold: Sendable, Equatable {
     /// `modifiersChanged`). True when it is the hold key's release, which must not
     /// reach librime (a lone modifier tap can switch Chinese/English there).
     public mutating func consumeRelease(_ flags: UInt) -> Bool {
-        guard isFired, let target else { return false }
+        guard isFired, let flag = key.cocoaFlag else { return false }
         // The hold key counts as released when its bits are gone: for a sided key the
         // side bit (the generic flag may still be set by the opposite side); for an
         // unsided key the generic flag clears only once the last side is released.
-        let releasedBits = key.sideMask ?? key.cocoaFlag ?? 0
+        let releasedBits = flags & key.deviceMask == 0 ? flag : (key.sideMask ?? flag)
         guard flags & releasedBits == 0 else { return false }
+        down = flags
         isFired = false
         return true
     }
@@ -176,8 +205,7 @@ public struct ModifierHold: Sendable, Equatable {
         var cleared = flags & ~target
         // A sided key's generic bit may still be earned by the opposite side staying
         // down: keep it, or ⌥+digit on that side would read as a plain menu key.
-        if key.sideMask != nil, let flag = key.cocoaFlag,
-           flags & flag != 0, cleared & flag == 0 {
+        if key.sideMask != nil, let flag = key.cocoaFlag, cleared & key.deviceMask != 0 {
             cleared |= flag
         }
         return cleared

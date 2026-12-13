@@ -209,7 +209,7 @@ struct SubscriptionTests {
             target = paths.sharedDataDir!.appendingPathComponent("aime/aime_tech.tsv")
         } else {
             let added = try await manager.add(url: "https://example.invalid/feed.txt", name: nil)
-            target = manager.cacheURL(added.id)
+            target = try manager.cacheURL(added.id)
         }
         let initial = Data("原词\tyuan ci\t50\n".utf8)
         let updated = Data("原词\tyuan ci\t80\n".utf8)
@@ -270,7 +270,7 @@ extension SubscriptionTests {
         await gate.resume()
         #expect(try await task.value == nil)
         #expect(manager.subscriptions().isEmpty)
-        #expect(!FileManager.default.fileExists(atPath: manager.cacheURL(added.id).path))
+        #expect(try !FileManager.default.fileExists(atPath: manager.cacheURL(added.id).path))
     }
 
     @Test(arguments: [false, true])
@@ -485,6 +485,83 @@ extension SubscriptionTests {
         return items
     }
 
+    @Test func removeIgnoresUnknownAndTraversingIDs() throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let manager = stubManager()
+        _ = try seed(manager, count: 1)
+        let list = try Data(contentsOf: manager.listURL)
+        let directory = paths.aimeDir.appendingPathComponent("subscriptions")
+        try FileManager.default.createDirectory(at: directory.appendingPathComponent("a"), withIntermediateDirectories: true)
+        for id in ["orphan", "../x", "a/../../x", "../../../x"] {
+            let sentinel = directory.appendingPathComponent("\(id).txt").standardizedFileURL
+            try Data("keep".utf8).write(to: sentinel)
+            try manager.remove(id: id)
+            #expect((try? Data(contentsOf: sentinel)) == Data("keep".utf8))
+        }
+        #expect(try Data(contentsOf: manager.listURL) == list)
+    }
+
+    @Test func refreshSkipsUnsafeSubscriptionIDs() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let manager = stubManager()
+        let valid = try seed(manager, count: 1)[0]
+        let ids = ["", ".", "..", "../x", "a/../../x", "../../../x", "a\\b", "a\0b", "a\nb"]
+        try manager.save([valid] + ids.map { id in
+            var item = valid
+            item.id = id
+            return item
+        })
+        #expect(manager.subscriptions().map(\.id) == [valid.id])
+        for id in ids {
+            #expect(throws: (any Error).self) { try manager.cacheURL(id) }
+        }
+        let sentinel = root.appendingPathComponent("x.txt")
+        try Data("keep".utf8).write(to: sentinel)
+        let report = await manager.refresh(mode: .due, catalog: { nil })
+        #expect(report.checkedIDs == [valid.id])
+        #expect(try Data(contentsOf: sentinel) == Data("keep".utf8))
+    }
+
+    @Test func refreshAndRemoveRejectRedirectedCache() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let directory = paths.aimeDir.appendingPathComponent("subscriptions")
+        let outside = root.appendingPathComponent("outside")
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        let manager = SubscriptionManager(paths: paths) { _, _ in
+            try FileManager.default.createSymbolicLink(at: directory, withDestinationURL: outside)
+            return .init(data: Data("new\tnew\n".utf8), etag: nil, lastModified: nil, status: 200)
+        }
+        let item = try seed(manager, count: 1)[0]
+        let list = try Data(contentsOf: manager.listURL)
+        let sentinel = outside.appendingPathComponent("\(item.id).txt")
+        try Data("keep".utf8).write(to: sentinel)
+        let report = await manager.refresh(mode: .due, catalog: { nil })
+        #expect(report.errors[item.id] != nil && !report.changed)
+        #expect(try Data(contentsOf: sentinel) == Data("keep".utf8))
+        #expect(throws: (any Error).self) { try manager.remove(id: item.id) }
+        #expect((try? Data(contentsOf: sentinel)) == Data("keep".utf8))
+        #expect(try Data(contentsOf: manager.listURL) == list)
+        #expect(throws: (any Error).self) { try VocabularyCatalog.cacheURL(paths) }
+        #expect(throws: (any Error).self) { try manager.ensureTables() }
+        #expect(!FileManager.default.fileExists(atPath: outside.appendingPathComponent(".signature").path))
+    }
+
+    @Test func removeReportsCacheDeletionFailureAndKeepsSubscription() throws {
+        let fm = FileManager.default
+        defer { try? fm.removeItem(at: root) }
+        let manager = stubManager()
+        let item = try seed(manager, count: 1)[0]
+        let cache = try manager.cacheURL(item.id)
+        let directory = cache.deletingLastPathComponent()
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data("keep".utf8).write(to: cache)
+        try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path) }
+        #expect(throws: (any Error).self) { try manager.remove(id: item.id) }
+        #expect(manager.subscriptions() == [item])
+        #expect(try Data(contentsOf: cache) == Data("keep".utf8))
+    }
+
     @Test func refreshDetectsEqualCountChangesAndSignatureUsesActualBytes() async throws {
         try "schema_list:\n  - schema: rime_ice\n".write(
             to: paths.sharedDataDir!.appendingPathComponent("default.yaml"), atomically: true, encoding: .utf8)
@@ -492,7 +569,7 @@ extension SubscriptionTests {
         let manager = SubscriptionManager(paths: paths) { await fixture.fetch($0, $1) }
         let added = try await manager.add(url: "https://example.com/feed.txt", name: nil)
         #expect(try manager.ensureTables())
-        let cached = manager.cacheURL(added.id)
+        let cached = try manager.cacheURL(added.id)
         let timestamp = try FileManager.default.attributesOfItem(atPath: cached.path)[.modificationDate] as! Date
         let size = try Data(contentsOf: cached).count
         await fixture.set(.init(data: Data("测试词\tce shi ci\t80\n".utf8), etag: "v2", lastModified: nil, status: 200))
@@ -622,7 +699,7 @@ extension SubscriptionTests {
         let requestedETags = await fixture.etags
         let requests = await fixture.counts()
         #expect(requestedETags == [nil] && requests.feeds == 1)
-        #expect(!FileManager.default.fileExists(atPath: manager.cacheURL(added.id).path))
+        #expect(try !FileManager.default.fileExists(atPath: manager.cacheURL(added.id).path))
     }
 
     @Test func rejectsNewSubscriptionAtLimitButKeepsExistingURLs() async throws {
@@ -657,7 +734,7 @@ extension SubscriptionTests {
         let next = await manager.refresh(mode: .due, now: refreshDate.addingTimeInterval(1), catalog: { await fixture.catalog(catalog) })
         #expect(next.checkedIDs == original.suffix(8).map(\.id) && next.deferredCount == 0)
         #expect(manager.subscriptions().count == 40)
-        #expect(original.allSatisfy { FileManager.default.fileExists(atPath: manager.cacheURL($0.id).path) })
+        #expect(try original.allSatisfy { try FileManager.default.fileExists(atPath: manager.cacheURL($0.id).path) })
         let nextRequests = await fixture.counts()
         #expect(nextRequests.feeds == 8 && nextRequests.metadata == 8 && nextRequests.catalog == 1)
     }
@@ -690,7 +767,7 @@ extension SubscriptionTests {
         }
         let report = await manager.refresh(mode: .manual, now: refreshDate, catalog: { nil })
         #expect(manager.subscriptions().isEmpty && !report.changed)
-        #expect(!FileManager.default.fileExists(atPath: manager.cacheURL(original.id).path))
+        #expect(try !FileManager.default.fileExists(atPath: manager.cacheURL(original.id).path))
     }
 
     @Test func refreshPreservesEditsMadeDuringDownloadAndMetadataRequests() async throws {
@@ -732,7 +809,7 @@ extension SubscriptionTests {
         let report = await manager.refresh(mode: .manual, now: refreshDate, catalog: { nil })
         #expect(!report.changed && manager.subscriptions().first?.url == newURL)
         #expect(manager.subscriptions().first?.lastChecked == nil)
-        #expect(!FileManager.default.fileExists(atPath: manager.cacheURL(original.id).path))
+        #expect(try !FileManager.default.fileExists(atPath: manager.cacheURL(original.id).path))
     }
 
     @Test func futureTimestampForceCheckStillDownloads() async throws {
@@ -746,7 +823,7 @@ extension SubscriptionTests {
         #expect(checked?.entryCount == 1 && checked?.lastError == nil)
         #expect(checked?.lastChecked == refreshDate)
         #expect(await fixture.counts().feeds == 1)
-        #expect(FileManager.default.fileExists(atPath: manager.cacheURL(original[0].id).path))
+        #expect(try FileManager.default.fileExists(atPath: manager.cacheURL(original[0].id).path))
     }
 
     @Test func newerCheckDuringFetchRejectsObsoleteResponse() async throws {

@@ -43,11 +43,13 @@ public struct VocabularyCatalog: Sendable, Codable, Equatable {
 
     public static let remoteURL = URL(string: "https://aime.zool.app/api/vocabulary.json")!
 
-    static func cacheURL(_ paths: AIMEPaths) -> URL { paths.aimeDir.appendingPathComponent("subscriptions/catalog.json") }
+    static func cacheURL(_ paths: AIMEPaths) throws -> URL {
+        try PathSafety.checkedURL("aime/subscriptions/catalog.json", in: paths.userDataDir)
+    }
 
     /// Cached remote catalog, else the shipped one, else empty.
     public static func load(_ paths: AIMEPaths) -> VocabularyCatalog? {
-        let candidates = [cacheURL(paths), paths.sharedDataDir?.appendingPathComponent("aime/vocabulary-catalog.json")].compactMap(\.self)
+        let candidates = [try? cacheURL(paths), paths.sharedDataDir?.appendingPathComponent("aime/vocabulary-catalog.json")].compactMap(\.self)
         for url in candidates {
             if let data = try? Data(contentsOf: url), let catalog = try? JSONDecoder().decode(Self.self, from: data) { return catalog }
         }

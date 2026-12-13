@@ -11,6 +11,32 @@ AIME 每个版本面向用户的变动都记在这里，官网「更新日志」
 
 ## [Unreleased]
 
+## [0.1.15] - 2026-12-13
+
+> 正式版 · Developer ID 签名 · 公证处理中
+
+### 变更
+
+- 开启输入图层时，组字中执行 AI 动作会先把草稿上屏，动作只处理刚确认的候选。
+- 改进了快捷菜单的长按识别。在系统未提供左右修饰键标志时，AIME 会根据按键码区分左右 ⌥（#41）。
+
+### 修复
+
+- 离开输入框、部署或同步时自动落下的拼音，以及回车直接上屏到输入框的原码，不会成为 AI 动作的默认文本（仍可选中后处理）。
+- 从备份恢复功能设置时，会保留 AI 接口地址和其他设置。使用远端 AI 前，需在本机的「AI 助手」中重新授权。
+- 刷新或取消词库订阅、升级或卸载词库包时，AIME 会拦截越界路径，避免误改或误删其他文件。
+- 保存设置或部署时，AIME 会拦截可能导致文件越界写入或删除的名称。
+- 部署会跳过无法读取的手写补丁并保留原件，仅在需要该补丁时提示文件名和处理办法。待部署列表中的无效行不再阻碍保存设置或部署。
+- 接管顶层 `*.custom.yaml` 时，AIME 支持绝对路径和相对路径的符号链接。迁入 `aime/imported/` 后，链接仍指向原文件，手写补丁与设置一起生效，原文件内容不变。
+- 如果 AIME 工作区的 `aime/`、`aime/imported/`、`aime/generated/` 或 `build/` 是符号链接，AIME 会停止写入并提示将该目录改为普通文件夹。
+- 路径错误会标出相对路径，`aime subscribe remove` 找不到订阅时会报错并以非零状态退出。
+- 使用 `/private/tmp` 下的工作区或通过符号链接指定工作区时，部署和 `aime bench` 不再误报「文件路径无效：aime/.lock」。
+- 导入鼠须管配置时，AIME 会跳过源目录顶层的 `aime` 文件夹（不区分大小写），避免覆盖已有设置、词库订阅和备份。
+
+### 安全
+
+- AI 抽词不再把本地短语表交给 AI 模块处理。
+
 ## [0.1.14] - 2026-11-29
 
 > 正式版 · Developer ID 签名 · 已通过 Apple 公证
@@ -265,7 +291,8 @@ AIME 每个版本面向用户的变动都记在这里，官网「更新日志」
 - 安装包已用 ZOOL LLC 的 Developer ID 签名，Apple 公证仍在处理中；首次打开需在 Finder 中右键 › 打开。
 - 命令行工具 `aime` 目前仅支持 Apple 芯片。
 
-[Unreleased]: https://github.com/zoolapp/aime/compare/v0.1.14...HEAD
+[Unreleased]: https://github.com/zoolapp/aime/compare/v0.1.15...HEAD
+[0.1.15]: https://github.com/zoolapp/aime/compare/v0.1.14...v0.1.15
 [0.1.14]: https://github.com/zoolapp/aime/compare/v0.1.13...v0.1.14
 [0.1.13]: https://github.com/zoolapp/aime/compare/v0.1.12...v0.1.13
 [0.1.12]: https://github.com/zoolapp/aime/compare/v0.1.11...v0.1.12

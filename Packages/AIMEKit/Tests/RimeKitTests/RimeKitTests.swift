@@ -272,3 +272,117 @@ extension RimeKitTests {
         #expect(FileManager.default.fileExists(atPath: sync.path))
     }
 }
+
+extension RimeKitTests {
+    @Test func actionCommitUsesHighlightedCandidate() throws {
+        let session = try RimeEngine.shared.createSession()
+        session.setOption("ascii_mode", false)
+        session.simulate(keySequence: "nihao")
+        #expect(session.highlightCandidate(onCurrentPage: 1))
+        let before = session.context()
+        #expect(before.highlightedIndex == 1)
+        #expect(session.commitComposition())
+        let text = try #require(session.consumeCommit())
+        #expect(before.confirmedActionCandidate(for: text) == "拟好")
+        #expect(before.confirmedActionCandidate(for: "你好") == nil)
+        var invalid = before
+        invalid.highlightedIndex = before.candidates.count
+        #expect(invalid.confirmedActionCandidate(for: text) == nil)
+        invalid = before
+        invalid.commitTextPreview = nil
+        #expect(invalid.confirmedActionCandidate(for: text) == nil)
+        invalid = before
+        invalid.composition.selectionEnd -= 1
+        #expect(invalid.confirmedActionCandidate(for: text) == nil)
+    }
+
+    @Test func actionCommitAcceptsConfirmedPrefixAndHighlightedCandidate() throws {
+        let session = try RimeEngine.shared.createSession()
+        session.setOption("ascii_mode", false)
+        session.simulate(keySequence: "nihaoshijie")
+        let index = try #require(session.context().candidates.firstIndex { $0.text == "你好" })
+        #expect(session.selectCandidate(onCurrentPage: index))
+        let before = session.context()
+        #expect(before.composition.selectionStart == "你好".utf8.count)
+        let preview = try #require(before.commitTextPreview)
+        #expect(before.confirmedActionCandidate(for: preview) == "你好世界")
+        #expect(session.commitComposition())
+        let text = try #require(session.consumeCommit())
+        #expect(before.confirmedActionCandidate(for: text) == "你好世界")
+        #expect(before.confirmedActionCandidate(for: "世界") == nil)
+    }
+
+    @Test func actionCommitAcceptsEnglishInputOnlyAsFullHighlightedCandidate() {
+        var before = RimeContextSnapshot(
+            composition: .init(preedit: "hello", selectionEnd: 5),
+            candidates: [.init(text: "哈喽"), .init(text: "hello")], highlightedIndex: 1,
+            commitTextPreview: "hello", input: "hello")
+        #expect(before.confirmedActionCandidate(for: "hello") == "hello")
+        #expect(!before.isRawCodeCommit("hello"))
+        before.highlightedIndex = 0
+        #expect(before.confirmedActionCandidate(for: "hello") == nil)
+        #expect(!before.isRawCodeCommit("hello"))
+        before.highlightedIndex = 1
+        before.composition.selectionEnd = 4
+        #expect(before.confirmedActionCandidate(for: "hello") == nil)
+        before.composition.selectionEnd = 5
+        before.composition.selectionStart = 2
+        before.candidates = [.init(text: "哈喽"), .init(text: "llo")]
+        #expect(before.confirmedActionCandidate(for: "hello") == nil)
+    }
+
+    @Test func actionCommitRejectsExtraPunctuation() throws {
+        let session = try RimeEngine.shared.createSession()
+        session.setOption("ascii_mode", false)
+        session.simulate(keySequence: "nihao")
+        let before = session.context()
+        session.processKey(RimeKey.keysym(forCharacter: ","))
+        let text = try #require(session.consumeCommit())
+        #expect(text == "你好，")
+        #expect(before.confirmedActionCandidate(for: text) == nil)
+    }
+
+    @Test func actionCommitRejectsUnconvertedSegments() throws {
+        for input in ["zzz", "nihaozzz"] {
+            let session = try RimeEngine.shared.createSession()
+            session.setOption("ascii_mode", false)
+            session.simulate(keySequence: input)
+            let before = session.context()
+            #expect(before.candidates.isEmpty == (input == "zzz"))
+            if let preview = before.commitTextPreview {
+                #expect(before.confirmedActionCandidate(for: preview) == nil)
+            }
+            #expect(session.commitComposition())
+            let text = try #require(session.consumeCommit())
+            #expect(text.hasSuffix("zzz"))
+            #expect(before.confirmedActionCandidate(for: text) == nil)
+        }
+    }
+
+    @Test func actionCommitRejectsShiftAndReturnCode() throws {
+        for key in [RimeKey.shiftL, RimeKey.returnKey] {
+            let session = try RimeEngine.shared.createSession()
+            session.setOption("ascii_mode", false)
+            session.simulate(keySequence: "nihao")
+            let before = session.context()
+            session.processKey(key)
+            if key == RimeKey.shiftL {
+                session.processKey(key, modifiers: RimeKey.shiftMask | RimeKey.releaseMask)
+            }
+            let text = try #require(session.consumeCommit())
+            #expect(text == before.input)
+            #expect(before.isRawCodeCommit(text))
+            #expect(before.confirmedActionCandidate(for: text) == nil)
+        }
+    }
+
+    @Test func rawCodeIncludesConfirmedPrefixAndUnconvertedSuffix() {
+        let before = RimeContextSnapshot(
+            composition: .init(preedit: "你好shi jie", selectionStart: "你好".utf8.count),
+            candidates: [.init(text: "世界")], input: "nihaoshijie")
+        #expect(before.isRawCodeCommit("你好shijie"))
+        #expect(before.isRawCodeCommit("nihaoshijie"))
+        #expect(!before.isRawCodeCommit("你好世界"))
+        #expect(!RimeContextSnapshot().isRawCodeCommit("h"))
+    }
+}

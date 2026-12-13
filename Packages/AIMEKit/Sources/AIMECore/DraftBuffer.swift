@@ -8,6 +8,8 @@ public struct DraftBuffer: Sendable, Equatable {
     public static let maxLength = 300
 
     public private(set) var text = ""
+    /// Only the contiguous suffix after the last raw commit may enter recent text.
+    fileprivate var excludedPrefixLength = 0
 
     public init() {}
 
@@ -15,13 +17,15 @@ public struct DraftBuffer: Sendable, Equatable {
 
     /// Appends committed text. Returns text that must be inserted into the app first when
     /// the draft would grow past `maxLength`.
-    public mutating func append(_ addition: String) -> String? {
+    public mutating func append(_ addition: String, includeInRecent: Bool = true) -> String? {
         guard text.utf16.count + addition.utf16.count > Self.maxLength, !text.isEmpty else {
             text += addition
+            if !includeInRecent { excludedPrefixLength = text.count }
             return nil
         }
         let overflow = text
         text = addition
+        excludedPrefixLength = includeInRecent ? 0 : text.count
         return overflow
     }
 
@@ -29,16 +33,20 @@ public struct DraftBuffer: Sendable, Equatable {
     public mutating func deleteBackward() -> Bool {
         guard !text.isEmpty else { return false }
         text.removeLast()
+        excludedPrefixLength = min(excludedPrefixLength, text.count)
         return true
     }
 
     /// Empties the draft and returns what it held.
     public mutating func take() -> String {
-        defer { text = "" }
+        defer { self = DraftBuffer() }
         return text
     }
 
-    public mutating func replace(with newText: String) { text = newText }
+    public mutating func replace(with newText: String) {
+        text = newText
+        excludedPrefixLength = 0
+    }
 
     /// What a key does while a draft is pending and nothing is being composed.
     public enum KeyDecision: Sendable, Equatable {
@@ -91,6 +99,12 @@ public struct RecentText: Sendable, Equatable {
 
     public init() {}
 
+    public mutating func append(_ draft: DraftBuffer) {
+        guard draft.excludedPrefixLength > 0 else { return append(draft.text) }
+        reset()
+        append(String(draft.text.dropFirst(draft.excludedPrefixLength)))
+    }
+
     public mutating func append(_ addition: String) {
         text += addition
         if text.utf16.count > Self.maxLength {
@@ -109,5 +123,52 @@ public struct RecentText: Sendable, Equatable {
         let length = text.utf16.count
         guard length > 0, location != NSNotFound, location >= length else { return nil }
         return NSRange(location: location - length, length: length)
+    }
+}
+
+/// The only text an explicit action may read and replace.
+public enum TextActionTarget: Sendable, Equatable {
+    case draft(String)
+    case range(NSRange, String)
+
+    public var text: String {
+        switch self {
+        case let .draft(text), let .range(_, text): text
+        }
+    }
+
+    public enum Commit: Sendable, Equatable {
+        case none
+        case rejected
+        case unverified
+        case candidate(String)
+    }
+
+    public static func resolve(commit: Commit, draft: String, recent: RecentText,
+                               selected: @autoclosure () -> NSRange, read: (NSRange) -> String?) -> Self? {
+        switch commit {
+        case .rejected, .unverified:
+            return nil
+        case let .candidate(text):
+            // A composing action owns only the new suffix. Never fall back on a failed read.
+            let caret = selected()
+            let length = text.utf16.count
+            guard length > 0, caret.location != NSNotFound, caret.length == 0, caret.location >= length else { return nil }
+            let range = NSRange(location: caret.location - length, length: length)
+            guard read(range) == text else { return nil }
+            return .range(range, text)
+        case .none:
+            if !draft.isEmpty { return .draft(draft) }
+            let selection = selected()
+            if selection.location != NSNotFound, selection.length > 0,
+               let text = read(selection), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return .range(selection, text)
+            }
+            if let range = recent.range(caretAt: selection.location), read(range) == recent.text,
+               !recent.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return .range(range, recent.text)
+            }
+            return nil
+        }
     }
 }

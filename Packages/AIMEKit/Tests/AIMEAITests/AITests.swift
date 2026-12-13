@@ -42,8 +42,12 @@ struct MockProvider: AIProvider {
     let id = "mock"
     let displayName = "Mock"
     let reply: String
+    var expectedPrompt: String?
     func availability() async -> AIAvailability { .available }
-    func complete(instructions: String, prompt: String) async throws -> String { reply }
+    func complete(instructions: String, prompt: String) async throws -> String {
+        if let expectedPrompt { #expect(prompt == expectedPrompt) }
+        return reply
+    }
 }
 
 struct AITests {
@@ -86,10 +90,26 @@ struct AITests {
     }
 
     @Test func extractsTermsWithLocalPinyin() async throws {
-        let reply = #"[{"text":"智能体","note":"AI"},{"text":"DeepSeek","note":"品牌"},{"text":"小米SU7","note":"产品"},{"text":"智能体"},{"text":"已有词"}]"#
-        let terms = try await VocabularyExtractor(provider: MockProvider(reply: reply)).extract(from: "…", excluding: ["已有词"])
+        let reply = #"[{"text":"智能体","note":"AI"},{"text":"DeepSeek","note":"品牌"},{"text":"小米SU7","note":"产品"},{"text":"智能体"}]"#
+        let terms = try await VocabularyExtractor(provider: MockProvider(reply: reply)).extract(from: "…")
         #expect(terms.map(\.text) == ["智能体", "DeepSeek", "小米SU7"])
         #expect(terms.map(\.code) == ["zhinengti", "deepseek", "xiaomisu7"])
+    }
+
+    @Test func extractsWithoutLocalPhrasesAndFiltersAfterward() async throws {
+        let reply = #"[{"text":"已有词"},{"text":"新词","note":"术语"},{"text":"新词"}]"#
+        let provider = MockProvider(reply: reply, expectedPrompt: "粘贴的文章")
+        let extractor = VocabularyExtractor(provider: provider)
+        let extract = extractor.extract(from:)
+        let parse = extractor.parse(_:)
+        let terms = try await extract("粘贴的文章")
+        #expect(try parse(reply) == terms)
+        #expect(terms.map(\.text) == ["已有词", "新词"])
+
+        let phrases = CustomPhrases(parsing: "已有词\tyyc\n")
+        let newTerms = phrases.newTerms(from: terms, text: \.text)
+        #expect(newTerms.map(\.text) == ["新词"])
+        #expect(newTerms.first?.note == "术语")
     }
 
     @Test func pinyinCodesHandleUmlaut() {
