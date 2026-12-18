@@ -65,6 +65,7 @@ extension AIMEInputController {
         // Nothing typed or selected: no AI entry (there is nothing for it to work on).
         content.hasActionTarget = hasActionTarget(client: client)
         quickMenu = QuickMenu(content: content)
+        candidateDrawer = nil
         cancelPolish()
         engine.cancelStatus()
         if let page { quickMenu?.open(page) }

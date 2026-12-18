@@ -35,7 +35,7 @@ public final class CandidatePanel {
     /// Tallest candidate panel shown with this theme (a row that wrapped, or one with a
     /// second line). Room for it is kept below the cursor from the start, so the panel
     /// does not begin below and move above when the row grows.
-    private var tallestCandidates: CGFloat = 0
+    var tallestCandidates: CGFloat = 0
     private var contentFrame: NSRect = .zero
 
     /// Motion is on unless the user asked to reduce it. Tests switch it off.
@@ -115,9 +115,11 @@ public final class CandidatePanel {
         view.maxRowWidth = floor(screenWidth * 0.9)
         view.state = state
         let size = view.fittingContentSize
-        // Only real candidate rows count: a status line or an error message wrapping once
-        // must not widen the "keep above" zone for the rest of the process.
-        if state.presentation == .candidates, !state.candidates.isEmpty { tallestCandidates = max(tallestCandidates, size.height) }
+        // Only real single-page candidate rows count: a status line, drawer, or an error
+        // message wrapping once must not widen the "keep above" zone for the rest of the process.
+        if state.presentation == .candidates, state.drawer == nil, !state.candidates.isEmpty {
+            tallestCandidates = max(tallestCandidates, size.height)
+        }
         let margin = Self.margin
 
         // Grow the window in steps; keep it while visible.

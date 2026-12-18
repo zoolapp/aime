@@ -381,7 +381,7 @@ key_binder:
 - **以词定字**：`key_binder/select_first_character: bracketleft`、`select_last_character: bracketright`，由 lua_processor@select_character 消费；它排在 key_binder 之前，所以与「用 [ ] 翻页」只能二选一：设置页里后改的一项生效，另一项自动让位（清空以词定字键或关闭 [ ] 翻页）。快捷键可清除为空字符串。
 - 出厂预设集中在 `key_bindings.yaml`：emacs_editing、paging_with_minus_equal、paging_with_comma_period、paging_with_brackets、numbered_mode_switch、windows_compatible_mode_switch 等，用 `bindings/__patch: key_bindings:/xxx` 引入。
 
-- **方向键跟随候选排列**：`aime.yaml` 的 `style/aime/arrow_keys_follow_layout`（默认 `true`）。按 PanelTheme 解析后的有效 `candidate_list_layout`，`linear` 时设置会话 `_horizontal=true`：← → 在当前页移动，↑ ↓ 翻页；竖排或关闭此设置时为 `false`，↑ ↓ 移动候选。该私有选项不持久化，AIME 在新建/复用会话及主题、配置刷新时同步。
+- **方向键跟随候选排列**：`aime.yaml` 的 `style/aime/arrow_keys_follow_layout`（默认 `true`）。按 PanelTheme 解析后的有效 `candidate_list_layout`，`linear` 时设置会话 `_horizontal=true`：← → 在当前页移动，↑ ↓ 翻页（横排卷轴开启时 ↓ 展开多行卷轴）；竖排或关闭此设置时为 `false`，↑ ↓ 保留用于移动候选（此时仍可点击展开按钮打开横排卷轴）。该私有选项不持久化，AIME 在新建/复用会话及主题、配置刷新时同步。
 
 AIME 可视化：已收录（方向键跟随候选排列、翻页方式、以词定字、开关切换热键）。
 catalog: keys.arrow_keys_follow_layout, key_binder.select_first_character, key_binder.select_last_character, keys.paging_minus_equal, keys.paging_comma_period, keys.paging_brackets, keys.toggle_ascii_punct, keys.toggle_traditionalization, keys.tab_move_by_word
@@ -550,6 +550,7 @@ AIME 的前端配置文件为 `aime.yaml`，键结构与 `squirrel.yaml` 完全�
 |---|---|---|
 | `color_scheme` / `color_scheme_dark` | native | 浅色/深色模式配色方案名（对应 preset_color_schemes 键名） |
 | `candidate_list_layout` | stacked | 候选排列：`stacked` 竖排 / `linear` 横排（`horizontal` 键自 1.0.1 移除） |
+| `aime/horizontal_candidate_style` | drawer | **AIME 扩展**：横排候选样式（仅 `linear` 有效）：`drawer` 可按 ↓ 或按钮展开多行卷轴 / `single` 保持单行分页 |
 | `text_orientation` | horizontal | 文字方向 horizontal / vertical |
 | `inline_preedit` | true | 输入码内联在编辑区 |
 | `inline_candidate` | false | 首选候选内联预上屏 |
@@ -575,7 +576,7 @@ AIME 的前端配置文件为 `aime.yaml`，键结构与 `squirrel.yaml` 完全�
 | `candidate_format` | `'[label]. [candidate] [comment]'` | 候选格式串；现代写法 `"%c\u2005%@\u2005"`（%c=候选 %@=注释） |
 
 AIME 可视化：已收录（appearance 组全部 style 字段）。
-catalog: appearance.color_scheme, appearance.color_scheme_dark, appearance.candidate_list_layout, appearance.text_orientation, appearance.inline_preedit, appearance.inline_candidate, appearance.corner_radius, appearance.hilited_corner_radius, appearance.max_width, appearance.border_height, appearance.border_width, appearance.line_spacing, appearance.spacing, appearance.base_offset, appearance.shadow_size, appearance.alpha, appearance.translucency, appearance.mutual_exclusive, appearance.memorize_size, appearance.show_paging, appearance.font_face, appearance.font_point, appearance.label_font_face, appearance.label_font_point, appearance.comment_font_face, appearance.comment_font_point, appearance.candidate_format
+catalog: appearance.color_scheme, appearance.color_scheme_dark, appearance.candidate_list_layout, appearance.horizontal_candidate_style, appearance.text_orientation, appearance.inline_preedit, appearance.inline_candidate, appearance.corner_radius, appearance.hilited_corner_radius, appearance.max_width, appearance.border_height, appearance.border_width, appearance.line_spacing, appearance.spacing, appearance.base_offset, appearance.shadow_size, appearance.alpha, appearance.translucency, appearance.mutual_exclusive, appearance.memorize_size, appearance.show_paging, appearance.font_face, appearance.font_point, appearance.label_font_face, appearance.label_font_point, appearance.comment_font_face, appearance.comment_font_point, appearance.candidate_format
 
 ## preset_color_schemes 配色方案
 

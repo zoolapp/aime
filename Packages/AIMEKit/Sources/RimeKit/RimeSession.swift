@@ -11,6 +11,16 @@ public struct RimeCandidate: Sendable, Hashable {
     }
 }
 
+public struct RimeCandidateBatch: Sendable, Equatable {
+    public var candidates: [RimeCandidate]
+    public var hasMore: Bool
+
+    public init(candidates: [RimeCandidate] = [], hasMore: Bool = false) {
+        self.candidates = candidates
+        self.hasMore = hasMore
+    }
+}
+
 /// Immutable copy of librime's composition + menu, safe to hand to UI code.
 public struct RimeContextSnapshot: Sendable, Equatable {
     public struct Composition: Sendable, Equatable {
@@ -248,6 +258,51 @@ public final class RimeSession {
     public func option(_ name: String) -> Bool { api.pointee.get_option(sid, name) }
 
     public func setProperty(_ name: String, _ value: String) { api.pointee.set_property(sid, name, value) }
+
+    /// Streams up to `limit` candidates starting at global `startIndex`.
+    public func fetchCandidates(from startIndex: Int, limit: Int) -> RimeCandidateBatch {
+        guard !isInvalidated, let start = Int32(exactly: startIndex), start >= 0, limit > 0 else {
+            return RimeCandidateBatch()
+        }
+        var iterator = RimeCandidateListIterator()
+        guard api.pointee.candidate_list_from_index(sid, &iterator, start) else {
+            return RimeCandidateBatch()
+        }
+        defer { api.pointee.candidate_list_end(&iterator) }
+
+        var candidates: [RimeCandidate] = []
+        candidates.reserveCapacity(min(limit, 256))
+        var hasMore = false
+        while api.pointee.candidate_list_next(&iterator) {
+            if candidates.count >= limit {
+                hasMore = true
+                break
+            }
+            candidates.append(RimeCandidate(
+                text: iterator.candidate.text.map { String(cString: $0) } ?? "",
+                comment: iterator.candidate.comment.map { String(cString: $0) } ?? ""
+            ))
+        }
+        return RimeCandidateBatch(candidates: candidates, hasMore: hasMore)
+    }
+
+    @discardableResult
+    public func selectCandidate(at index: Int) -> Bool {
+        guard index >= 0 else { return false }
+        return api.pointee.select_candidate(sid, index)
+    }
+
+    @discardableResult
+    public func highlightCandidate(at index: Int) -> Bool {
+        guard index >= 0 else { return false }
+        return api.pointee.highlight_candidate(sid, index)
+    }
+
+    @discardableResult
+    public func deleteCandidate(at index: Int) -> Bool {
+        guard index >= 0 else { return false }
+        return api.pointee.delete_candidate(sid, index)
+    }
 
     @discardableResult
     public func selectCandidate(onCurrentPage index: Int) -> Bool {

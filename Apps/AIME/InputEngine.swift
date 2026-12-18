@@ -650,6 +650,7 @@ final class InputEngine {
         guard force || dark != isDark else { return }
         isDark = dark
         panel.theme = PanelTheme(frontend: frontend, dark: dark)
+        activeController?.closeCandidateDrawer(client: nil, restorePanel: panel.view.state.status == nil)
         activeController?.applyArrowKeyLayout()
     }
 

@@ -23,7 +23,7 @@ struct AppearanceView: View {
                     }
                     .pickerStyle(.segmented)
                     .frame(width: 200)
-                    PanelPreview(theme: theme)
+                    PanelPreview(theme: theme, state: previewState(for: theme))
                         .padding(30)
                         .frame(maxWidth: .infinity)
                         .background(
@@ -53,7 +53,11 @@ struct AppearanceView: View {
             }
 
             Section("布局") {
-                rows(["appearance.candidate_list_layout", "appearance.inline_preedit", "appearance.inline_candidate",
+                rows(["appearance.candidate_list_layout"])
+                rows(["appearance.horizontal_candidate_style"])
+                    .disabled(theme.layout != .linear)
+                    .opacity(theme.layout == .linear ? 1 : 0.45)
+                rows(["appearance.inline_preedit", "appearance.inline_candidate",
                       "appearance.translucency", "appearance.alpha"])
             }
             Section("候选窗菜单按钮") {
@@ -77,6 +81,12 @@ struct AppearanceView: View {
         }
         .formStyle(.cards)
         .scrollTargetForScreenshots()
+    }
+
+    private func previewState(for theme: PanelTheme) -> PanelState {
+        var state = PanelState.sample
+        state.showsExpandButton = theme.layout == .linear && theme.horizontalStyle == .drawer
+        return state
     }
 
     @ViewBuilder
