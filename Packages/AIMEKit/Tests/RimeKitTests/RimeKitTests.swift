@@ -385,4 +385,46 @@ extension RimeKitTests {
         #expect(!before.isRawCodeCommit("你好世界"))
         #expect(!RimeContextSnapshot().isRawCodeCommit("h"))
     }
+
+    @Test func streamsCandidatesByIndexAndSelectsGlobally() throws {
+        let session = try RimeEngine.shared.createSession()
+        session.setOption("ascii_mode", false)
+        session.simulate(keySequence: "nihao")
+
+        let firstBatch = session.fetchCandidates(from: 0, limit: 4)
+        #expect(firstBatch.candidates.count == 4)
+        #expect(firstBatch.candidates.first?.text == "你好")
+        #expect(firstBatch.hasMore)
+
+        let nextBatch = session.fetchCandidates(from: 4, limit: 20)
+        #expect(!nextBatch.candidates.isEmpty)
+        let all = firstBatch.candidates + nextBatch.candidates
+        let targetIndex = try #require(all.firstIndex(where: { $0.text == "霓好" }))
+        #expect(targetIndex >= 5)
+
+        #expect(session.highlightCandidate(at: targetIndex))
+        #expect(session.context().candidates.contains(where: { $0.text == "霓好" }))
+
+        #expect(session.selectCandidate(at: targetIndex))
+        #expect(session.consumeCommit() == "霓好")
+    }
+
+    @Test func fetchCandidatesAndGlobalActionsRejectInvalidBoundsAndInvalidatedSession() throws {
+        let session = try RimeEngine.shared.createSession()
+        session.setOption("ascii_mode", false)
+        session.simulate(keySequence: "nihao")
+
+        #expect(session.fetchCandidates(from: -1, limit: 5) == RimeCandidateBatch())
+        #expect(session.fetchCandidates(from: 0, limit: 0) == RimeCandidateBatch())
+        #expect(session.fetchCandidates(from: 10_000, limit: 10) == RimeCandidateBatch())
+        let large = session.fetchCandidates(from: 0, limit: 10_000)
+        #expect(!large.candidates.isEmpty && !large.hasMore)
+
+        #expect(!session.selectCandidate(at: -1))
+        #expect(!session.highlightCandidate(at: -1))
+        #expect(!session.deleteCandidate(at: -1))
+
+        session.invalidate()
+        #expect(session.fetchCandidates(from: 0, limit: 5) == RimeCandidateBatch())
+    }
 }

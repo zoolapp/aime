@@ -16,14 +16,16 @@ final class AIMEInputController: IMKInputController {
     /// Unmasked flags of the last modifier event: device bits tell ⌥ left from right.
     private var lastDeviceFlags: UInt = 0
     private var lastModifierKeyCode: UInt16?
-    private var appOptions = InputEngine.AppOptions()
+    var appOptions = InputEngine.AppOptions()
     private var bundleID: String?
-    private var hasMarkedText = false
+    var hasMarkedText = false
     /// The session's punctuation when the current key event arrived (nil between events).
     private var punctAtEventStart: Bool?
     /// The current candidates, restored when a temporary status disappears.
-    private var compositionContext = RimeContextSnapshot()
+    var compositionContext = RimeContextSnapshot()
     var isComposing: Bool { compositionContext.isComposing }
+    /// Expanded multi-row candidate drawer (see AIMEInputController+Drawer.swift).
+    var candidateDrawer: CandidateDrawerSession?
     /// Active ⌃⌥P rewrite of the selected text (see AIMEInputController+Polish.swift).
     var polish: PolishSession?
     /// Open quick menu (see AIMEInputController+Menu.swift).
@@ -46,8 +48,8 @@ final class AIMEInputController: IMKInputController {
     /// Page depth and symbol category last drawn, to pick the menu's transition direction.
     var menuShown: (depth: Int, category: Int) = (0, 0)
 
-    private var engine: InputEngine { InputEngine.shared }
-    private var textClient: (any IMKTextInput)? { client() as? any IMKTextInput }
+    var engine: InputEngine { InputEngine.shared }
+    var textClient: (any IMKTextInput)? { client() as? any IMKTextInput }
     var ownsPanel: Bool { engine.activeController === self }
 
     // MARK: - Session
@@ -70,13 +72,14 @@ final class AIMEInputController: IMKInputController {
     }
 
     /// The session if it belongs to the current engine generation.
-    private var liveSession: RimeSession? {
+    var liveSession: RimeSession? {
         guard let session, sessionGeneration == engine.generation, session.isAlive else { return nil }
         return session
     }
 
     /// Commits whatever is being composed before the engine drops all sessions.
     func flushBeforeEngineRestart() {
+        candidateDrawer = nil
         if let session = liveSession, isComposing {
             session.commitComposition()
             sync(client: textClient, source: .leave)
@@ -219,6 +222,7 @@ final class AIMEInputController: IMKInputController {
     func yieldPanel() {
         menuHold.cancel()
         quickMenu = nil
+        candidateDrawer = nil
         polish?.task?.cancel()
         polish = nil
         engine.panel.hide()
@@ -239,6 +243,7 @@ final class AIMEInputController: IMKInputController {
             this.lastModifierKeyCode = nil
             this.closeMenu()
             this.cancelPolish()
+            this.candidateDrawer = nil
             this.commitPending(client)
             this.recentText.reset()
             if this.ownsPanel { this.engine.panel.hide() }
@@ -258,6 +263,7 @@ final class AIMEInputController: IMKInputController {
     /// composition and the candidate list are never handed to the action.
     func commitForAction(client: (any IMKTextInput)?) -> TextActionTarget.Commit {
         guard isComposing else { return .none }
+        candidateDrawer = nil
         guard let session = liveSession, let client = client ?? textClient else { return .rejected }
         let before = session.context()
         guard let preview = before.commitTextPreview,
@@ -271,6 +277,7 @@ final class AIMEInputController: IMKInputController {
     }
 
     private func commitPending(_ client: (any IMKTextInput)?) {
+        candidateDrawer = nil
         if let session = liveSession, isComposing {
             if engine.commitCodeOnLeave {
                 // Switching input source or clicking away: the keys typed stay as typed (#20).
@@ -375,12 +382,33 @@ final class AIMEInputController: IMKInputController {
                     break
                 }
             }
+            var droppedDrawer = false
+            if candidateDrawer != nil {
+                if !isComposing {
+                    candidateDrawer = nil
+                } else if handleDrawerKey(event, client: client) {
+                    return true
+                } else {
+                    droppedDrawer = candidateDrawer == nil
+                }
+            }
+            if event.keyCode == 125, candidateDrawer == nil, isComposing,
+               drawerEnabled, engine.arrowKeysFollowLayout,
+               event.modifierFlags.isDisjoint(with: [.command, .option, .control, .shift]),
+               openCandidateDrawer(client: client, stepDown: true) {
+                return true
+            }
             guard let (keysym, mask) = RimeKey.translate(
                 keyCode: event.keyCode,
                 charactersIgnoringModifiers: event.charactersIgnoringModifiers,
                 characters: event.characters,
                 flags: event.modifierFlags.rawValue
-            ) else { return false }
+            ) else {
+                if droppedDrawer, ownsPanel, isComposing, quickMenu == nil, polish == nil {
+                    showCandidates(compositionContext, client: client)
+                }
+                return false
+            }
             if keysym == RimeKey.escape, appOptions.vimMode, !isComposing {
                 session.setOption("ascii_mode", true)
                 rememberAsciiMode()
@@ -535,7 +563,9 @@ final class AIMEInputController: IMKInputController {
     /// A rejected action leaves the composition intact. Restore its candidates too.
     func restorePanelAfterStatus() {
         guard ownsPanel, quickMenu == nil, polish == nil else { return }
-        if isComposing {
+        if candidateDrawer != nil, isComposing {
+            showCandidateDrawer(client: textClient, transition: .none)
+        } else if isComposing {
             showCandidates(compositionContext, client: textClient)
         } else if !draft.isEmpty {
             engine.panel.show(draftHint, at: cursorRect(client: textClient))
@@ -594,6 +624,7 @@ final class AIMEInputController: IMKInputController {
     /// Both continuous and closing insertions must leave no old preedit to restore.
     func insertMenuText(_ text: String, client: (any IMKTextInput)?) {
         guard let client = client ?? textClient else { return }
+        candidateDrawer = nil
         if isComposing { liveSession?.clearComposition() }
         compositionContext = RimeContextSnapshot()
         flushDraft(client: client)
@@ -605,7 +636,7 @@ final class AIMEInputController: IMKInputController {
     /// (e.g. a raw underline style) do not survive the IMK XPC bridge on macOS 26+, and
     /// clients then insert the preedit as ordinary text — the raw pinyin stays in the
     /// document next to the committed characters.
-    private func markedText(_ text: String, converted: Int, selectedEnd: Int) -> NSAttributedString {
+    func markedText(_ text: String, converted: Int, selectedEnd: Int) -> NSAttributedString {
         let result = NSMutableAttributedString(string: text)
         let length = (text as NSString).length
         guard length > 0 else { return result }
@@ -667,8 +698,12 @@ final class AIMEInputController: IMKInputController {
             recentText.reset()
         }
 
+        let previousPreedit = compositionContext.composition.preedit
         let context = session.context()
         compositionContext = context
+        if committed != nil || !isComposing || context.composition.preedit != previousPreedit {
+            candidateDrawer = nil
+        }
         let theme = engine.panel.theme
         let inline = appOptions.inline ?? theme.inlinePreedit
 
@@ -728,6 +763,10 @@ final class AIMEInputController: IMKInputController {
             return committed
         }
 
+        if candidateDrawer != nil {
+            showCandidateDrawer(client: client, transition: .none)
+            return committed
+        }
         showCandidates(context, client: client)
         return committed
     }
@@ -745,11 +784,14 @@ final class AIMEInputController: IMKInputController {
             highlightedIndex: context.highlightedIndex,
             pageNumber: context.pageNumber,
             isLastPage: context.isLastPage,
-            showsMenuButton: engine.features.panelMenuButton
+            showsMenuButton: engine.features.panelMenuButton,
+            showsExpandButton: drawerEnabled && (!context.isLastPage || context.pageNumber > 0)
         )
         engine.panel.view.onMenu = { [weak self] in self?.openMenu(client: nil) }
+        engine.panel.view.onToggleExpand = { [weak self] in _ = self?.openCandidateDrawer(client: nil, stepDown: false) }
         engine.panel.view.onSelect = { [weak self] index in self?.select(index) }
         engine.panel.view.onPage = { [weak self] backward in self?.page(backward: backward) }
+        engine.panel.view.onScrollRows = nil
         engine.panel.view.forcePreedit = !(appOptions.inline ?? engine.panel.theme.inlinePreedit)
         engine.panel.show(state, at: cursorRect(client: client))
     }

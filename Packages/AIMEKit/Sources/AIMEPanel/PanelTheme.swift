@@ -74,10 +74,12 @@ public struct ThemeColor: Sendable, Hashable {
 /// (`style` + the active `preset_color_schemes` entry, the scheme winning).
 public struct PanelTheme: Sendable, Hashable {
     public enum Layout: String, Sendable { case linear, stacked }
+    public enum HorizontalStyle: String, Sendable { case single, drawer }
 
     public var schemeName: String
     public var displayName: String
     public var layout: Layout
+    public var horizontalStyle: HorizontalStyle
     public var vertical: Bool
     public var inlinePreedit: Bool
     public var inlineCandidate: Bool
@@ -155,6 +157,8 @@ public struct PanelTheme: Sendable, Hashable {
         displayName = scheme["name"]?.stringValue ?? name
         let layoutName = string("candidate_list_layout", "linear")
         layout = layoutName == "stacked" ? .stacked : .linear
+        let horizontalStyleName = string("horizontal_candidate_style", "drawer")
+        horizontalStyle = horizontalStyleName == "single" ? .single : .drawer
         vertical = string("text_orientation", "horizontal") == "vertical"
         inlinePreedit = bool("inline_preedit", true)
         inlineCandidate = bool("inline_candidate", false)

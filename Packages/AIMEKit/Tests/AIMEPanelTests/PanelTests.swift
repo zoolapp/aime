@@ -245,10 +245,13 @@ extension PanelTests {
         frontend.set(.map([.init("candidate_list_layout", "stacked"), .init("font_point", 30)]), at: "preset_color_schemes/vertical")
         let plain = PanelTheme(frontend: frontend, dark: false, schemeOverride: "vertical")
         #expect(plain.layout == .stacked && plain.fontPoint == 30)   // Squirrel semantics without a user choice
+        #expect(plain.horizontalStyle == .drawer)
         frontend.set("linear", at: "style/aime/candidate_list_layout")
         frontend.set(16, at: "style/aime/font_point")
+        frontend.set("single", at: "style/aime/horizontal_candidate_style")
         let chosen = PanelTheme(frontend: frontend, dark: false, schemeOverride: "vertical")
         #expect(chosen.layout == .linear && chosen.fontPoint == 16)
+        #expect(chosen.horizontalStyle == .single)
     }
 }
 

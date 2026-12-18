@@ -42,6 +42,8 @@ public struct PanelState: Sendable, Equatable {
     public var presentation: Presentation = .candidates
     /// Shows the small AIME button at the trailing edge (opens the quick menu).
     public var showsMenuButton = false
+    /// Shows the trailing chevron to expand a horizontal bar into the multi-row drawer.
+    public var showsExpandButton = false
 
     /// `paragraphs` is a list whose items wrap onto several lines (AI results): the
     /// highlighted one shows up to `paragraphLines` lines, the others a two-line preview.
@@ -91,11 +93,13 @@ public struct PanelState: Sendable, Equatable {
         }
     }
     public var hero: Hero?
+    public var drawer: Drawer?
 
     public init(
         preedit: String = "", preeditSelection: NSRange = NSRange(location: 0, length: 0),
         candidates: [Candidate] = [], highlightedIndex: Int = 0, pageNumber: Int = 0, isLastPage: Bool = true,
-        status: String? = nil, title: String? = nil, presentation: Presentation = .candidates, showsMenuButton: Bool = false
+        status: String? = nil, title: String? = nil, presentation: Presentation = .candidates,
+        showsMenuButton: Bool = false, showsExpandButton: Bool = false
     ) {
         self.preedit = preedit
         self.preeditSelection = preeditSelection
@@ -107,9 +111,10 @@ public struct PanelState: Sendable, Equatable {
         self.title = title
         self.presentation = presentation
         self.showsMenuButton = showsMenuButton
+        self.showsExpandButton = showsExpandButton
     }
 
-    public var isEmpty: Bool { preedit.isEmpty && candidates.isEmpty && status == nil }
+    public var isEmpty: Bool { preedit.isEmpty && candidates.isEmpty && status == nil && drawer == nil }
 
     /// Sample content for previews and screenshots.
     public static let sample = PanelState(
@@ -130,7 +135,14 @@ public struct PanelState: Sendable, Equatable {
 /// single pass over a handful of attributed strings, cheap enough to run per keystroke.
 public final class CandidateView: NSView {
     public var theme: PanelTheme = .fallback { didSet { fonts.removeAll(); symbolImages.removeAll(); cachedLineMetrics = nil; invalidate() } }
-    public var state: PanelState = PanelState() { didSet { if state != oldValue { invalidate() } } }
+    public var state: PanelState = PanelState() {
+        didSet {
+            if (state.drawer != nil) != (oldValue.drawer != nil) || (state.board != nil) != (oldValue.board != nil) {
+                wheelAccumulator = 0
+            }
+            if state != oldValue { invalidate() }
+        }
+    }
     /// Draw the preedit row even when `inline_preedit` is on (settings preview).
     public var forcePreedit = false { didSet { invalidate() } }
     /// The input method panel draws its background on an animatable layer instead.
@@ -144,14 +156,19 @@ public final class CandidateView: NSView {
     public var maxRowWidth: CGFloat = 0 { didSet { if maxRowWidth != oldValue { invalidate() } } }
     /// The trailing AIME button was clicked.
     public var onMenu: (() -> Void)?
+    /// The expand/collapse drawer chevron was clicked.
+    public var onToggleExpand: (() -> Void)?
     /// Symbol board: a category tab was clicked / the wheel scrolled by rows.
     public var onTab: ((Int) -> Void)?
     public var onScrollRows: ((Int) -> Void)?
     private var tabItems: [(line: CTLine, rect: NSRect, width: CGFloat)] = []
-    private var hintLine: (line: CTLine, origin: NSPoint)?
-    private var scrollThumb: (track: NSRect, thumb: NSRect)?
+    var hintLine: (line: CTLine, origin: NSPoint)?
+    var scrollThumb: (track: NSRect, thumb: NSRect)?
     private var wheelAccumulator: CGFloat = 0
-    private var menuButtonRect: NSRect = .zero
+    var menuButtonRect: NSRect = .zero
+    var expandButtonRect: NSRect = .zero
+    var activeRowBandRect: NSRect = .zero
+    var resolvedHighlightedIndex = 0
     private var busyIconRect: NSRect = .zero
     private var badgeLayout: (line: NSAttributedString, rect: NSRect)?
     /// Whether the 中 / 英 chip is laid out (for tests).
@@ -180,10 +197,30 @@ public final class CandidateView: NSView {
         if needsLayoutPass { performLayout() }
         return menuButtonRect
     }
+    /// Where the expand/collapse chevron button is drawn (view coordinates).
+    public var expandButtonFrame: NSRect {
+        if needsLayoutPass { performLayout() }
+        return expandButtonRect
+    }
+    /// Scroll thumb rect when the board or drawer is scrollable.
+    var scrollThumbFrame: NSRect? {
+        if needsLayoutPass { performLayout() }
+        return scrollThumb?.thumb
+    }
+    /// Scroll track rect when the board or drawer is scrollable.
+    var scrollTrackFrame: NSRect? {
+        if needsLayoutPass { performLayout() }
+        return scrollThumb?.track
+    }
+    /// Candidate/item hit rects (view coordinates), for testing.
+    var itemFrames: [NSRect] {
+        if needsLayoutPass { performLayout() }
+        return items.map(\.rect)
+    }
     private var symbolImages: [String: NSImage] = [:]
     public var onPage: ((_ backward: Bool) -> Void)?
 
-    private struct Item {
+    struct Item {
         var line: CTLine
         var rect: NSRect
         var textSize: NSSize
@@ -211,7 +248,7 @@ public final class CandidateView: NSView {
     /// Fixed line box for candidates, from the theme's candidate / label / comment fonts
     /// (with a little headroom for emoji and fallback glyphs). Cached per theme.
     private var cachedLineMetrics: (ascent: CGFloat, height: CGFloat)?
-    private var lineMetrics: (ascent: CGFloat, height: CGFloat) {
+    var lineMetrics: (ascent: CGFloat, height: CGFloat) {
         if let cachedLineMetrics { return cachedLineMetrics }
         let all = [font(theme.fontFace, theme.fontPoint), font(theme.labelFontFace, theme.labelFontPoint),
                    font(theme.commentFontFace, theme.commentFontPoint)]
@@ -223,14 +260,14 @@ public final class CandidateView: NSView {
     }
 
     /// Shared baseline for a horizontal row (fonts fall back per glyph, e.g. ＋ vs ×).
-    private var rowMetrics: (ascent: CGFloat, textHeight: CGFloat)?
+    var rowMetrics: (ascent: CGFloat, textHeight: CGFloat)?
     /// Font lookups by name are slow; a theme uses at most a handful.
     private var fonts: [String: NSFont] = [:]
 
-    private var preeditLine: NSAttributedString?
-    private var preeditRect: NSRect = .zero
-    private var items: [Item] = []
-    private var contentSize: NSSize = .zero
+    var preeditLine: NSAttributedString?
+    var preeditRect: NSRect = .zero
+    var items: [Item] = []
+    var contentSize: NSSize = .zero
 
     public override var isFlipped: Bool { true }
     public override var isOpaque: Bool { false }
@@ -255,7 +292,7 @@ public final class CandidateView: NSView {
 
     // MARK: - Fonts & strings
 
-    private func font(_ face: String, _ size: Double) -> NSFont {
+    func font(_ face: String, _ size: Double) -> NSFont {
         let key = "\(face)\u{0}\(size)"
         if let cached = fonts[key] { return cached }
         let resolved = resolveFont(face, size)
@@ -270,11 +307,11 @@ public final class CandidateView: NSView {
         return NSFont(name: face, size: size) ?? NSFont.systemFont(ofSize: size)
     }
 
-    private func nsColor(_ color: ThemeColor) -> NSColor {
+    func nsColor(_ color: ThemeColor) -> NSColor {
         NSColor(srgbRed: color.red, green: color.green, blue: color.blue, alpha: color.alpha)
     }
 
-    private func candidateLine(_ candidate: PanelState.Candidate, highlighted: Bool) -> NSAttributedString {
+    func candidateLine(_ candidate: PanelState.Candidate, highlighted: Bool, dropLabel: Bool = false) -> NSAttributedString {
         let text = NSMutableAttributedString()
         let textFont = font(theme.fontFace, theme.fontPoint)
         let paragraph = NSMutableParagraphStyle()
@@ -296,7 +333,16 @@ public final class CandidateView: NSView {
         if format.contains("%c") || format.contains("%@") {
             format = format.replacingOccurrences(of: "%c", with: "[label]").replacingOccurrences(of: "%@", with: "[candidate] [comment]")
         }
-        for token in Self.tokenize(format, dropComment: candidate.comment.isEmpty) {
+        var tokens = Self.tokenize(format, dropComment: candidate.comment.isEmpty)
+        if dropLabel, let labelIdx = tokens.firstIndex(of: "[label]") {
+            let isPlaceholder: (String) -> Bool = { $0 == "[label]" || $0 == "[candidate]" || $0 == "[comment]" }
+            let dropAfter = labelIdx + 1 < tokens.count && !isPlaceholder(tokens[labelIdx + 1])
+            let dropBefore = labelIdx > 0 && !isPlaceholder(tokens[labelIdx - 1])
+            if dropAfter { tokens.remove(at: labelIdx + 1) }
+            tokens.remove(at: labelIdx)
+            if dropBefore { tokens.remove(at: labelIdx - 1) }
+        }
+        for token in tokens {
             switch token {
             case "[label]":
                 append(candidate.label, font(theme.labelFontFace, theme.labelFontPoint),
@@ -346,10 +392,10 @@ public final class CandidateView: NSView {
         items.removeAll(keepingCapacity: true)
         preeditLine = nil
 
-        // Edge-to-edge highlights only for plain candidate pages; menus, boards and
+        // Edge-to-edge highlights only for plain candidate pages; menus, boards, drawer and
         // status lines keep a margin.
         filledHighlight = theme.highlightShape == .filled && state.presentation == .candidates
-            && state.board == nil && state.status == nil && state.hero == nil
+            && state.board == nil && state.drawer == nil && state.status == nil && state.hero == nil
         let insetX = filledHighlight ? theme.borderWidth : theme.borderWidth + 2
         let insetY = filledHighlight ? theme.borderHeight : theme.borderHeight + 1
         layoutInsets = (insetX, insetY)
@@ -361,13 +407,20 @@ public final class CandidateView: NSView {
         hintLine = nil
         scrollThumb = nil
         // Everything from the previous state goes, whichever branch lays out this one
-        // (a board returns early: a stale main-action row would be drawn over it).
+        // (a board/drawer returns early: a stale main-action row would be drawn over it).
         heroLayout = nil
         busyIconRect = .zero
         badgeLayout = nil
         menuButtonRect = .zero
+        expandButtonRect = .zero
+        activeRowBandRect = .zero
+        resolvedHighlightedIndex = state.highlightedIndex
         if let board = state.board {
             layoutBoard(board, insetX: insetX, insetY: insetY)
+            return
+        }
+        if let drawer = state.drawer {
+            layoutDrawer(drawer, insetX: insetX, insetY: insetY)
             return
         }
 
@@ -475,9 +528,10 @@ public final class CandidateView: NSView {
         var x = insetX
         var rowHeight = 0.0
         // Room for text inside one candidate, and the right edge a row may reach (leaving
-        // space for the AIME button when it is shown).
-        // Only a row reserves room for the button; a vertical list puts it in a header or footer.
-        let buttonReserve: CGFloat = state.showsMenuButton && mode == .linear ? symbolSide + 12 : 0
+        // space for trailing action buttons when shown).
+        // Only a row reserves room for trailing buttons; a vertical list puts them in a footer.
+        let trailingButtons = mode == .linear ? ((state.showsExpandButton ? 1 : 0) + (state.showsMenuButton ? 1 : 0)) : 0
+        let buttonReserve: CGFloat = trailingButtons > 0 ? CGFloat(trailingButtons) * (symbolSide + 10) + 2 : 0
         let widthLimit = maxContentWidth > 0 ? max(160, maxContentWidth - insetX - buttonReserve) : 0
         let textLimit = widthLimit > 0 ? widthLimit - insetX - padX * 2 : 0
         var wrapped = false
@@ -643,15 +697,21 @@ public final class CandidateView: NSView {
             }
             cursorY += rowHeight
         }
-        // The AIME button. A row: right after the last candidate (wrapped rows: the top-right
-        // corner). A vertical list never gets a second column for it: it always sits in a
-        // slim footer below the list, right-aligned, whether or not a preedit row is shown.
-        if state.showsMenuButton, !items.isEmpty, mode == .linear {
+        // Trailing action buttons in linear mode (expand chevron + optional AIME menu button).
+        if mode == .linear, !items.isEmpty, state.showsExpandButton || state.showsMenuButton {
             let side = min(items[0].rect.height, symbolSide + 8)
             let lastEdge: Double = items.last.map { Double($0.rect.maxX) } ?? maxWidth
-            let originX = (!wrapped ? lastEdge : maxWidth) + 2
-            menuButtonRect = NSRect(x: originX, y: items[0].rect.minY + (items[0].rect.height - side) / 2, width: side, height: side)
-            maxWidth = menuButtonRect.maxX
+            var nextX = (!wrapped ? lastEdge : maxWidth) + 2
+            let buttonY = items[0].rect.minY + (items[0].rect.height - side) / 2
+            if state.showsExpandButton {
+                expandButtonRect = NSRect(x: nextX, y: buttonY, width: side, height: side)
+                nextX = expandButtonRect.maxX + 2
+            }
+            if state.showsMenuButton {
+                menuButtonRect = NSRect(x: nextX, y: buttonY, width: side, height: side)
+                nextX = menuButtonRect.maxX
+            }
+            maxWidth = max(maxWidth, nextX)
         } else if state.showsMenuButton, !items.isEmpty, mode == .stacked {
             let side = symbolSide + 4
             cursorY += 3
@@ -806,7 +866,8 @@ public final class CandidateView: NSView {
         if let cached = symbolImages[key] { return cached }
         let configuration = NSImage.SymbolConfiguration(pointSize: side * 0.82, weight: .regular)
             .applying(.init(paletteColors: [nsColor(color)]))
-        guard let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(configuration) else { return nil }
+        guard let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(configuration) else { return nil }
         symbolImages[key] = image
         return image
     }
@@ -853,7 +914,11 @@ public final class CandidateView: NSView {
                 nsColor(theme.preeditBackColor).setFill()
                 NSBezierPath(roundedRect: preeditRect.insetBy(dx: -4, dy: -2), xRadius: 4, yRadius: 4).fill()
             }
-            preeditLine.draw(at: preeditRect.origin)
+            if state.drawer != nil {
+                preeditLine.draw(with: preeditRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+            } else {
+                preeditLine.draw(at: preeditRect.origin)
+            }
             if let badge = badgeLayout {
                 nsColor(theme.hilitedCandidateBackColor.alpha > 0 ? theme.hilitedCandidateBackColor : theme.candidateTextColor).setFill()
                 NSBezierPath(roundedRect: badge.rect, xRadius: 4, yRadius: 4).fill()
@@ -904,6 +969,8 @@ public final class CandidateView: NSView {
                 context.textPosition = CGPoint(x: tab.rect.midX - tab.width / 2, y: tab.rect.midY + (ascent - descent) / 2)
                 CTLineDraw(tab.line, context)
             }
+        }
+        if let context {
             if let scrollThumb {
                 nsColor(theme.commentTextColor).withAlphaComponent(0.18).setFill()
                 NSBezierPath(roundedRect: scrollThumb.track, xRadius: 1.5, yRadius: 1.5).fill()
@@ -915,15 +982,21 @@ public final class CandidateView: NSView {
                 CTLineDraw(hintLine.line, context)
             }
         }
+        if activeRowBandRect != .zero {
+            nsColor(theme.candidateTextColor).withAlphaComponent(0.045).setFill()
+            NSBezierPath(roundedRect: activeRowBandRect, xRadius: min(8, theme.hilitedCornerRadius + 2),
+                         yRadius: min(8, theme.hilitedCornerRadius + 2)).fill()
+        }
         for (index, item) in items.enumerated() {
-            if index == state.highlightedIndex, theme.hilitedCandidateBackColor.alpha > 0 {
+            if index == resolvedHighlightedIndex, theme.hilitedCandidateBackColor.alpha > 0 {
                 nsColor(theme.hilitedCandidateBackColor).setFill()
                 highlightPath(for: item.rect).fill()
             }
             let size = item.textSize
             guard let context else { continue }
             let gridCell = state.board.map { $0.columns > 1 } ?? false
-            var x = gridCell ? item.rect.midX - size.width / 2
+            let centeredDrawerInactive = state.drawer != nil && item.labelLine == nil
+            var x = (gridCell || centeredDrawerInactive) ? item.rect.midX - size.width / 2
                 : item.rect.minX + (state.board != nil ? 10 : max(4, theme.hilitedCornerRadius * 0.9))
             if let cornerHint = item.cornerHint {
                 var hintAscent: CGFloat = 0
@@ -940,7 +1013,7 @@ public final class CandidateView: NSView {
             }
             if let symbol = item.symbol {
                 let side = ceil(theme.fontPoint * 1.05)
-                let highlighted = index == state.highlightedIndex
+                let highlighted = index == resolvedHighlightedIndex
                 drawSymbol(symbol, in: NSRect(x: x, y: item.rect.midY - side / 2, width: side, height: side),
                            color: highlighted ? theme.hilitedCandidateTextColor : theme.candidateTextColor)
                 x += side + Self.symbolGap
@@ -952,7 +1025,7 @@ public final class CandidateView: NSView {
                 let height = ceil(ascent + descent) + 4
                 let lineTop = baseline - item.ascent
                 let pill = NSRect(x: x, y: lineTop + (lineMetrics.height - height) / 2, width: width + 12, height: height)
-                let highlighted = index == state.highlightedIndex
+                let highlighted = index == resolvedHighlightedIndex
                 nsColor(highlighted ? theme.hilitedCandidateTextColor : theme.candidateTextColor)
                     .withAlphaComponent(highlighted ? 0.16 : 0.08).setFill()
                 NSBezierPath(roundedRect: pill, xRadius: 5, yRadius: 5).fill()
@@ -968,6 +1041,10 @@ public final class CandidateView: NSView {
                 CTLineDraw(line, context)
             }
         }
+        if expandButtonRect != .zero {
+            let symbol = state.drawer != nil ? "chevron.up" : "chevron.down"
+            drawSymbol(symbol, in: expandButtonRect.insetBy(dx: 2, dy: 2), color: theme.commentTextColor)
+        }
         if menuButtonRect != .zero {
             drawSymbol("square.grid.2x2", in: menuButtonRect.insetBy(dx: 2, dy: 2), color: theme.commentTextColor)
         }
@@ -977,14 +1054,15 @@ public final class CandidateView: NSView {
 
     public override func mouseUp(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        if menuButtonRect.insetBy(dx: -3, dy: -3).contains(point) { onMenu?(); return }
+        if expandButtonRect != .zero, expandButtonRect.insetBy(dx: -3, dy: -3).contains(point) { onToggleExpand?(); return }
+        if menuButtonRect != .zero, menuButtonRect.insetBy(dx: -3, dy: -3).contains(point) { onMenu?(); return }
         if let hero = heroLayout, hero.rect.contains(point) { onHero?(); return }
         if let tab = tabItems.firstIndex(where: { $0.rect.contains(point) }) { onTab?(tab); return }
         if let index = items.firstIndex(where: { $0.rect.contains(point) }) { onSelect?(index) }
     }
 
     public override func scrollWheel(with event: NSEvent) {
-        if state.board != nil {
+        if state.board != nil || state.drawer != nil {
             // One row per notch; precise (trackpad) deltas accumulate to a row.
             wheelAccumulator += event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * 12
             let rows = Int(wheelAccumulator / 24)

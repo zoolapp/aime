@@ -902,6 +902,27 @@
       "doc": "#style"
     },
     {
+      "id": "appearance.horizontal_candidate_style",
+      "group": "appearance",
+      "title": "横排候选样式",
+      "description": "仅横排有效：single 保持单行分页 / drawer 可按 ↓ 或按钮展开多行卷轴。",
+      "file": "frontend",
+      "keypath": "style/aime/horizontal_candidate_style",
+      "type": "enum",
+      "options": [
+        {
+          "value": "single",
+          "title": "单行"
+        },
+        {
+          "value": "drawer",
+          "title": "卷轴"
+        }
+      ],
+      "default": "drawer",
+      "doc": "#style"
+    },
+    {
       "id": "appearance.inline_preedit",
       "group": "appearance",
       "title": "内联预编辑",

@@ -12,6 +12,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Added
+
+- Horizontal candidate panels now support an expandable multi-row scrollable drawer: press `↓` or click the expand button to open it, navigate with arrow keys, paging keys, or trackpad/mouse wheel scrolling, and select from the active row with number keys honoring the configured page size.
+- Settings › Appearance › Layout adds a "Horizontal candidate style" toggle (enabled for horizontal layout) to switch between single-row paging and the scrollable drawer.
+
 ## [0.1.15] - 2026-12-13
 
 > Stable release · Developer ID signed · notarized by Apple
